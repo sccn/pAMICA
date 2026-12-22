@@ -264,9 +264,18 @@ def clamp_fortran_block_size(block_size: int, n_samples: int, max_threads: int) 
     The binary's ``block_size`` is per thread, and it processes
     ``n_samples // (max_threads * block_size)`` blocks (amica15.f90:1215-1227):
     none for a larger value, which ends in LL 0 and NaN weights (issue #292).
-    A clamped value is reported.
+    A clamped value is reported. With fewer samples than threads no value works:
+    this returns 1, and the run is then rejected (:func:`reference_ll_failure`).
     """
-    limit = max(1, n_samples // max_threads)
+    if n_samples < max_threads:
+        print(
+            f"WARNING: no block_size leaves the reference run a block for "
+            f"max_threads={max_threads} threads on n_samples={n_samples} samples; "
+            "running it with block_size=1, and the run will be rejected as "
+            "degenerate (issue #292)."
+        )
+        return 1
+    limit = n_samples // max_threads
     if block_size <= limit:
         return block_size
     print(
@@ -343,7 +352,7 @@ def run_fortran_amica(
     # What the binary will read: params where they set it, else the template.
     template = dict(ln.split(None, 1) for ln in param_lines if len(ln.split()) > 1)
     field_dim = params.get("field_dim", template["field_dim"])
-    n_samples = int(field_dim[0] if isinstance(field_dim, list) else field_dim)
+    n_samples = int(field_dim[0] if isinstance(field_dim, (list, tuple)) else field_dim)
     block_size = int(params.get("block_size", template["block_size"]))
     write_fortran_param_file(
         param_lines,

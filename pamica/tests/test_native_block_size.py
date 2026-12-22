@@ -111,7 +111,7 @@ def test_binary_fits_at_the_limit(short_data):
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "block_size,n_samples,max_threads,expected",
-    [(4096, 2048, 1, 2048), (1025, 2048, 2, 1024), (8, 3, 10, 1)],
+    [(4096, 2048, 1, 2048), (1025, 2048, 2, 1024)],
 )
 def test_harness_clamps_an_oversized_block_size(
     capsys, block_size, n_samples, max_threads, expected
@@ -120,6 +120,15 @@ def test_harness_clamps_an_oversized_block_size(
     out = capsys.readouterr().out
     assert f"block_size={block_size} exceeds" in out
     assert f"running it with block_size={expected} " in out
+
+
+@pytest.mark.parametrize("block_size", [1, 8])
+def test_harness_says_no_block_size_fits_fewer_samples_than_threads(capsys, block_size):
+    assert clamp_fortran_block_size(block_size, n_samples=3, max_threads=10) == 1
+    out = capsys.readouterr().out
+    assert "no block_size leaves the reference run a block" in out
+    assert "max_threads=10 threads on n_samples=3 samples" in out
+    assert "exceeds" not in out
 
 
 def test_harness_leaves_a_valid_block_size_alone(capsys):
@@ -143,6 +152,19 @@ def test_harness_calls_a_degenerate_ll_a_failure(final_ll, reason):
 
 def test_harness_accepts_a_real_ll():
     assert reference_ll_failure(-3.41) is None
+
+
+@pytest.mark.parametrize("field_dim", [N_SAMPLES, [N_SAMPLES], (N_SAMPLES,)])
+def test_harness_clamps_for_every_field_dim_form(tmp_path, field_dim):
+    """Checked on the written ``input.param``, so no AMICA binary is needed: the
+    Python interpreter stands in as an executable that rejects the file."""
+    data, params = load_sample_data()
+    params.update(field_dim=field_dim, block_size=2 * N_SAMPLES)
+    exe = Path(sys.executable)
+    assert run_fortran_amica(data, params, tmp_path, seed=42, binary_path=exe) is None
+    written = (tmp_path / "fortran_run" / "input.param").read_text().splitlines()
+    assert f"field_dim {N_SAMPLES}" in written
+    assert f"block_size {N_SAMPLES}" in written
 
 
 def _run_harness_reference(tmp_path, **settings):
