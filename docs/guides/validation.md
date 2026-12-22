@@ -56,7 +56,8 @@ uv run python -m pamica.validate --backend all    # torch, numpy and mlx
 A comma-separated list such as `--backend torch,mlx` also works.
 Every backend gets the same settings: `sample_params.json` read through the shared canonical reader (`block_size=512`, Newton on from iteration 50),
 plus `--max-iter` (default 100) and `--seed` (default 42).
-The reference runs once, with the same settings, the seed pinned and one thread, and each backend is compared against that one run.
+The reference runs with the same settings, the seed pinned and one thread, and each backend is compared against that run.
+A second reference run starts from pamica's initial state, for the [shared-start comparison](#shared-start-comparison).
 NumPy receives the settings under its own key names, through the backend's own translation table;
 PyTorch and MLX both run through `AMICA(backend=...)`, whose constructors share the canonical names.
 A setting a backend cannot apply is named in a warning rather than dropped silently.
@@ -79,8 +80,7 @@ If you run the binary on your own `input.param`, check the limit yourself.
 
 Each backend gets its own report: `validation_report.txt` for PyTorch (the name the default run has always used),
 and `validation_report_numpy.txt` or `validation_report_mlx.txt` for the others.
-Passing `--backend` explicitly also prints a one-row-per-backend summary with runtimes and saves it as `parity_summary.md`;
-the default run prints exactly the report it always has.
+Passing `--backend` explicitly also prints a one-row-per-backend summary with runtimes and saves it as `parity_summary.md`.
 `--backend mlx` on a host without MLX stops before running anything, with exit status 2 and the install hint.
 
 The reference binary is resolved as before:
@@ -89,6 +89,34 @@ falling back, with a warning, to the bundled macOS x86_64 `amica15mac`, which ca
 `--fortran-binary PATH` runs a specific binary.
 `amica15mac` is in the source repository only.
 An installed pamica that finds no native engine warns, skips the comparison and reports the pamica backends alone.
+
+### Shared-start comparison
+
+Each side draws its own starting point,
+so the log-likelihood difference between them includes how far apart two starts leave a fit.
+The harness therefore reports a second comparison next to it (issue #359):
+it writes pamica's initial state for `--seed` into the reference's `load_*` files and runs the binary again with otherwise identical settings.
+The remaining difference comes from the implementations.
+
+Section 5 of each report shows both comparisons side by side.
+For PyTorch at the defaults, against the v0.3.3 native engine:
+
+| | Independent starts | Shared start |
+|---|---:|---:|
+| LL difference | 2.71e-4 | 1.57e-6 |
+| Mean matched correlation | 0.99910670 | 0.99999993 |
+| Min matched correlation | 0.99175817 | 0.99999949 |
+| Amari distance | 3.84e-3 | 3.92e-5 |
+
+To put the independent-start difference in scale,
+a 100-iteration report also quotes the standard deviation of the reference's own final log-likelihood over eight seeds, 2.6e-4.
+That figure is recorded from the measurement [below](#parity-rows-per-backend), so runs of another length leave it out.
+With `--backend`, `parity_summary.md` has a second table with the shared-start row of each backend.
+
+The comparison is on by default and adds one reference run, about 10 seconds at the defaults on an Apple M4 Pro.
+`--no-shared-start` leaves it out, along with section 5.
+It does not change the exit status, and if the second reference run fails, the harness warns and reports the independent-start comparison alone.
+The MLX backend rounds the shared start to float32.
 
 ### Parity rows per backend
 
@@ -133,7 +161,7 @@ from a shared start, that code trailed the reference by 2.4e-4 after 100 iterati
 
 The update rule itself is compared from a shared start:
 pamica's seed-42 initialization is written into the reference's `load_*` files, and both sides run the harness settings for 100 iterations, the reference on one thread
-(`.context/issue-351/harness_gap.py`).
+(`.context/issue-351/harness_gap.py`; the harness now reports [this comparison](#shared-start-comparison) itself).
 
 | Code | LL difference | Mean matched correlation | Amari distance |
 |---|---:|---:|---:|
