@@ -636,7 +636,8 @@ class AMICA:
         do_mean = _file_default(do_mean, "do_mean")
         do_sphere = _file_default(do_sphere, "do_sphere")
         do_newton = _file_default(do_newton, "do_newton")
-        if writestep is _UNSET:
+        writestep_given = writestep is not _UNSET
+        if not writestep_given:
             # A file's cadence applies only with somewhere to write; without
             # checkpoint_dir it is named below among the settings not applied.
             writestep = 0
@@ -648,7 +649,9 @@ class AMICA:
                 if key in ctor_params and key not in kwargs:
                     kwargs[key] = value
             handled = _FIT_NAMED_PARAMS | ctor_params | {"num_models", "num_mix"}
-            if checkpoint_dir is not None:
+            # An explicit writestep replaces the file's; the backend warns when
+            # it has no checkpoint_dir to write to.
+            if checkpoint_dir is not None or writestep_given:
                 handled |= {"writestep"}
             unhandled = sorted(set(file_params) - handled)
             if unhandled:
