@@ -121,6 +121,18 @@ def _fmt(v: object) -> str:
     return str(v)
 
 
+def _thread_count(threads: object) -> int:
+    """``threads`` as an ``int``, or a ``ValueError`` if it is not a positive
+    integer."""
+    if (
+        isinstance(threads, bool)
+        or not isinstance(threads, (int, np.integer))
+        or threads < 1
+    ):
+        raise ValueError(f"threads must be a positive integer; got {threads!r}")
+    return int(threads)
+
+
 class AMICANative:
     """Run the native AMICA binary on data and expose the result as an
     ``AmicaOutput``.
@@ -133,7 +145,12 @@ class AMICANative:
     version : str, default "latest"
         Release tag to resolve the binary from when not given explicitly.
     threads : int, optional
-        ``OMP_NUM_THREADS`` for the run (default: the binary's own default).
+        Threads the binary runs with, a positive integer (default: 10, the
+        bundled ``input.param``'s ``max_threads``). Written as
+        ``max_threads``, the setting the binary takes its thread count from,
+        and set as ``OMP_NUM_THREADS`` for the run. ``max_threads`` is also
+        accepted as a keyword; giving both with different values raises
+        ``ValueError``.
     timeout : float, optional
         Seconds before the subprocess is killed (default: no timeout).
     **params
@@ -154,8 +171,10 @@ class AMICANative:
     processes no block at all when ``max_threads * block_size`` exceeds the
     samples (an all-NaN fit, issue #292). Unless ``block_size`` is given, the
     engine therefore writes pamica's 8192-sample block, capped at the data's
-    length, divided by ``max_threads`` (10 unless given): 819 for a long
-    recording. A given ``block_size`` is written as is. Before issue #354 the defaults were the bundled
+    length, divided by the thread count (10 unless ``threads`` or
+    ``max_threads`` is given): 819 for a long recording. A given
+    ``block_size`` is written as is, so the whole block then grows with the
+    thread count. Before issue #354 the defaults were the bundled
     ``sample_data/input.param``'s (``lrate`` 0.05, Newton on from iteration
     50, ``max_iter`` 2000, ``block_size`` 512); pass that file's settings as
     keywords to run it (see ``docs/api/native-backend.md``).
@@ -174,10 +193,24 @@ class AMICANative:
         # relative binary path would pass the existence check but fail to launch.
         self.binary = Path(binary).resolve() if binary is not None else None
         self.version = version
-        self.threads = threads
+        self.threads = None if threads is None else _thread_count(threads)
         self.timeout = timeout
         self.params = params
+        self._check_max_threads(params)
         self.output_: Optional[AmicaOutput] = None
+
+    def _check_max_threads(self, params: dict[str, object]) -> None:
+        """Raise if ``params`` gives a ``max_threads`` other than ``threads``."""
+        if self.threads is None or "max_threads" not in params:
+            return
+        max_threads = params["max_threads"]
+        # str(): a value passed as a file's text ("10") reads the same.
+        if str(max_threads) != str(self.threads):
+            raise ValueError(
+                f"threads={self.threads} and max_threads={max_threads} conflict: "
+                "both set the binary's thread count. Pass one of them, or the "
+                "same value for both."
+            )
 
     def _resolve_binary(self) -> Path:
         if self.binary is not None:
@@ -191,8 +224,14 @@ class AMICANative:
     ) -> dict[str, object]:
         """The ``input.param`` settings :meth:`fit` writes for data of this
         shape: pamica's shared defaults, then the constructor's and ``fit``'s
-        keywords (friendly aliases mapped), then the data's dimensions."""
+        keywords (friendly aliases mapped), then the data's dimensions.
+        ``threads`` sets ``max_threads``."""
+        self._check_max_threads(params)
         merged = _default_params()
+        if self.threads is not None:
+            # The binary calls omp_set_num_threads(max_threads)
+            # (amica15.f90:95-100), which overrides OMP_NUM_THREADS (#358).
+            merged["max_threads"] = self.threads
         given = set()
         for src in (self.params, params):
             for key, value in src.items():
