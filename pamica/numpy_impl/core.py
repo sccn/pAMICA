@@ -980,7 +980,7 @@ class AMICA:
         self.nd = []  # Gradient norm history (Fortran ndtmpsum)
         # Its per-component squared norms (Fortran nd(iter,:)), one row per entry
         # of self.nd, read through component_nd_history (issue #314).
-        self._component_nd: List[np.ndarray] = []
+        self._component_nd: List[List[float]] = []
 
         # Initialize Newton optimization parameters
         self.sigma2: Optional[np.ndarray] = None
@@ -1419,7 +1419,7 @@ class AMICA:
         """
         if not self._component_nd:
             return np.empty((0, max(self.num_comps, 0)))
-        return np.stack(self._component_nd)
+        return np.array(self._component_nd, dtype=np.float64)
 
     def _returned_ll(self) -> float:
         """Log-likelihood of the model this fit returns -- ``AMICATorchNG``'s
@@ -3034,7 +3034,7 @@ class AMICA:
                 step = self._update_direction(updates)
                 self.ll.append(ll)
                 self.nd.append(step.nd)
-                self._component_nd.append(step.component_nd)
+                self._component_nd.append(step.component_nd.tolist())
 
                 # A non-finite step or norm would pass both gradient-norm checks
                 # (NaN <= min_nd is False) and then be applied, so stop on it

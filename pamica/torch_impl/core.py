@@ -344,7 +344,7 @@ def _saved_rates(extra: dict, owner: str) -> dict:
 
 def _saved_nd_histories(
     extra: dict, n_comps: int, owner: str
-) -> tuple[list[float], list[np.ndarray]]:
+) -> tuple[list[float], list[list[float]]]:
     """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
 
     Additive (issue #314): a payload written before it has neither key and loads
@@ -368,7 +368,7 @@ def _saved_nd_histories(
             f"malformed {owner} state: restored 'component_nd_history' has shape "
             f"{rows.shape}, expected {(len(scalar), n_comps)}"
         )
-    return scalar, list(rows)
+    return scalar, rows.tolist()
 
 
 class _UpdateStep(NamedTuple):
@@ -1045,10 +1045,10 @@ class AMICATorchNG:
         # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
         # nd_history holds the scalar norm the min_nd checks read (Fortran
         # ndtmpsum), _component_nd its per-component squared norms (Fortran
-        # nd(iter,:)), one float64 row per iteration, read through the
+        # nd(iter,:)), one row of Python floats per iteration, read through the
         # component_nd_history property.
         self.nd_history: list[float] = []
-        self._component_nd: list[np.ndarray] = []
+        self._component_nd: list[list[float]] = []
         # Log-likelihood of the *returned* parameters (issue #51). With
         # keep_best, ``ll_history`` stays the true per-iteration trajectory
         # (which can include a late overshoot), while ``final_ll_`` is the LL of
@@ -2323,7 +2323,7 @@ class AMICATorchNG:
         """
         if not self._component_nd:
             return np.empty((0, self.n_comps))
-        return np.stack(self._component_nd)
+        return np.array(self._component_nd, dtype=np.float64)
 
     @property
     def comp_used(self) -> torch.Tensor:
@@ -2944,9 +2944,7 @@ class AMICATorchNG:
             self.ll_history.append(ll)
             assert self._ndtmpsum is not None  # set by _update_direction
             self.nd_history.append(self._ndtmpsum)
-            self._component_nd.append(
-                step.component_nd.detach().cpu().numpy().astype(np.float64)
-            )
+            self._component_nd.append(step.component_nd.tolist())
 
             # A non-finite step or norm would pass both gradient-norm checks
             # below (NaN <= min_nd is False) and then be applied, so stop on it

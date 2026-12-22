@@ -380,7 +380,7 @@ def _saved_rates(extra: dict, owner: str) -> dict:
 
 def _saved_nd_histories(
     extra: dict, n_comps: int, owner: str
-) -> tuple[list[float], list[np.ndarray]]:
+) -> tuple[list[float], list[list[float]]]:
     """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
 
     Additive (issue #314): a payload written before it has neither key and loads
@@ -404,7 +404,7 @@ def _saved_nd_histories(
             f"malformed {owner} state: restored 'component_nd_history' has shape "
             f"{rows.shape}, expected {(len(scalar), n_comps)}"
         )
-    return scalar, list(rows)
+    return scalar, rows.tolist()
 
 
 class _UpdateStep(NamedTuple):
@@ -973,10 +973,10 @@ class AMICAMLXNG:
         # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
         # nd_history holds the scalar norm the min_nd checks read (Fortran
         # ndtmpsum), _component_nd its per-component squared norms (Fortran
-        # nd(iter,:)), one float64 row per iteration, read through the
+        # nd(iter,:)), one row of Python floats per iteration, read through the
         # component_nd_history property.
         self.nd_history: list[float] = []
-        self._component_nd: list[np.ndarray] = []
+        self._component_nd: list[list[float]] = []
         # Mutual Information Reduction (MIR) waypoint trajectory (issue
         # #137, epic #278 Phase 3/#289), populated by fit() when mir_step >
         # 0: (iteration, mir_nats, variance) tuples from the CURRENT
@@ -2515,7 +2515,7 @@ class AMICAMLXNG:
         """
         if not self._component_nd:
             return np.empty((0, self.n_comps))
-        return np.stack(self._component_nd)
+        return np.array(self._component_nd, dtype=np.float64)
 
     @property
     def comp_used(self) -> mx.array:
@@ -2991,7 +2991,7 @@ class AMICAMLXNG:
             nd_now = self._ndtmpsum
             assert nd_now is not None  # set by _update_direction
             self.nd_history.append(nd_now)
-            self._component_nd.append(np.array(step.component_nd, dtype=np.float64))
+            self._component_nd.append(np.array(step.component_nd).tolist())
             if not (
                 nd_now is not None
                 and math.isfinite(nd_now)
