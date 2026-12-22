@@ -24,8 +24,19 @@ On the bundled sample electroencephalography (EEG) data (seed 42, `max_threads 1
 The final log-likelihood is -3.4112684 for the previous x86-64 build, -3.4112714 for the new x86-64 build and -3.4112694 for the new arm64 build.
 
 The 0.4.0 assets stay as published, so this fix reaches users with the next release.
-**If you ran `AMICANative` with 0.4.0 on a host with glibc 2.28, delete the cached binary after upgrading** (`~/.cache/pamica/bin/latest/`, or the directory `PAMICA_NATIVE_CACHE` names).
-A cached binary is used without being checked again, so the unusable one would otherwise be picked up again.
+With network access, `AMICANative` then downloads the new binary by itself, as the next entry describes.
+**If you ran `AMICANative` with 0.4.0 on a host with glibc 2.28 and work offline, replace the cached binary after upgrading:**
+run `python -m pamica.native` once while connected, since an offline run uses the newest binary in the cache.
+
+**`AMICANative` now picks up a new release's reference binary instead of reusing the first one it downloaded.**
+The default `version="latest"` was cached under `latest/` and served from there indefinitely,
+so a host could keep running an old reference binary without any sign of it (issue #331).
+The resolver now looks up the newest release on each run and caches its binary under the release tag, for example `~/.cache/pamica/bin/v0.4.0/`.
+If the lookup (5-second timeout) or the download fails, it uses the newest cached release and logs a warning with its tag and path.
+A pinned `version`, such as `"v0.3.3"`, still needs no network once cached, and `download=False` never uses the network.
+The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pamica.native.resolver` logger, so a parity report can name its reference.
+To keep a comparison on one binary across releases, pin `version`.
+A `latest/` directory left by an earlier version is used only when no tagged binary is cached and the network is unavailable, and can be deleted.
 
 ### Documentation
 
