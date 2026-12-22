@@ -1,6 +1,6 @@
 # Native AMICA build (dependency-free, portable)
 
-Builds the Adaptive Mixture Independent Component Analysis (AMICA) Fortran reference (`amica15.f90` + `funmod2.f90`) into a
+Builds the Adaptive Mixture Independent Component Analysis (AMICA) Fortran reference (`amica15.f90`, `amica15_header.f90` + `funmod2.f90`) into a
 self-contained binary with **no MPI runtime, no MKL, and no vendor math library**,
 so it can be shipped as a release asset and run on any supported platform (macOS,
 Linux x64/arm64, Windows x64/arm64) without the user installing a toolchain.
