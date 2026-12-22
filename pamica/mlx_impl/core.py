@@ -408,7 +408,19 @@ class AMICAMLXNG:
         ``ll_history[-1] - ll_history[-2]`` stays below ``min_dll`` for more than
         ``maxincs`` *consecutive* iterations (Fortran amica15.f90:1078-1090);
         ``stop_reason="min_dll"``. The counter resets on any larger gain and a
-        likelihood decrease counts as a small gain, as in Fortran.
+        likelihood decrease counts as a small gain, as in Fortran. A
+        ``min_dll`` below the ``float32_ll_tol`` tolerance is measured over
+        ``tolerance / min_dll`` iterations instead of one, because float32
+        cannot resolve it in one: thousands of iterations at the default, 33
+        for ``min_dll=1e-7`` at a log-likelihood of -3.4
+        (:func:`pamica.schedule.is_small_gain`, issue #362).
+    ``float32_ll_tol`` (8 * float32 epsilon, 9.5e-7)
+        How far the log-likelihood may fall in one iteration, relative to
+        ``max(1, |LL|)``, before the fall counts as a decrease and lowers the
+        learning rate (:func:`pamica.schedule.is_ll_decrease`, issue #362, ADR
+        0009). Without it, rounding error late in a long fit halved ``lrate``
+        down to its floor and ended the fit. ``0`` counts every decrease, as
+        the reference does. AMICATorchNG applies it to float32 fits only.
     ``use_grad_norm`` (True) / ``min_nd`` (1e-7)
         Stop once the weight-gradient RMS norm ``ndtmpsum`` falls to or below
         ``min_nd`` (Fortran amica15.f90:1091-1097); ``stop_reason="grad_norm"``.
@@ -677,6 +689,7 @@ class AMICAMLXNG:
         minlrate: float = 1e-12,
         lratefact: float = 0.5,
         maxdecs: int = 5,
+        float32_ll_tol: float = schedule.FLOAT32_LL_TOL,
         use_min_dll: bool = True,
         min_dll: float = 1e-9,
         maxincs: int = 5,
@@ -745,6 +758,8 @@ class AMICAMLXNG:
         self.minlrate = minlrate
         self.lratefact = lratefact
         self.maxdecs = maxdecs
+        schedule.validate_float32_ll_tol(float32_ll_tol)
+        self.float32_ll_tol = float32_ll_tol
         # Convergence stops (issue #248), same names/defaults/semantics as
         # AMICATorchNG: the small-likelihood-gain stop (use_min_dll/min_dll/
         # maxincs) and the weight-gradient-norm stop (use_grad_norm/min_nd). See
@@ -2924,7 +2939,8 @@ class AMICAMLXNG:
                 break
 
             # Learning-rate control (Fortran amica15.f90:1051-1097): anneal the
-            # working lrate (and the working rho rate) on an LL decrease; ratchet
+            # working lrate (and the working rho rate) on an LL decrease beyond
+            # float32 rounding error (schedule.is_ll_decrease, issue #362); ratchet
             # the ceilings after maxdecs persistent decreases. All of it runs
             # before this iteration's update, as in the reference, so the update
             # below already uses the new rates.
@@ -2954,7 +2970,12 @@ class AMICAMLXNG:
             # amica15.f90:1051-1098.
             have_prev = len(self.ll_history) > 1
             leave = False
-            if have_prev and ll < self.ll_history[-2]:
+            if have_prev and schedule.is_ll_decrease(
+                ll,
+                self.ll_history[-2],
+                is_float32=True,
+                float32_ll_tol=self.float32_ll_tol,
+            ):
                 if self.lrate <= self.minlrate:
                     logger.warning(
                         "lrate floor (%g) reached at iter %d; stopping.",
@@ -3002,9 +3023,16 @@ class AMICAMLXNG:
             # where the LL just decreased (a decrease is always "less than" a
             # positive min_dll, so it also increments numincs there, matching
             # Fortran exactly). numincs resets to 0 on any gain >= min_dll; stops
-            # only after MORE than maxincs *consecutive* small gains.
+            # only after MORE than maxincs *consecutive* small gains. A min_dll
+            # below float32 resolution is measured over more than one iteration
+            # (schedule.is_small_gain, issue #362).
             if have_prev and self.use_min_dll:
-                if ll - self.ll_history[-2] < self.min_dll:
+                if schedule.is_small_gain(
+                    self.ll_history,
+                    self.min_dll,
+                    is_float32=True,
+                    float32_ll_tol=self.float32_ll_tol,
+                ):
                     numincs += 1
                     if numincs > self.maxincs:
                         logger.warning(
@@ -4187,6 +4215,7 @@ class AMICAMLXNG:
             "minlrate": self.minlrate,
             "lratefact": self.lratefact,
             "maxdecs": self.maxdecs,
+            "float32_ll_tol": float(self.float32_ll_tol),
             "use_min_dll": self.use_min_dll,
             "min_dll": self.min_dll,
             "maxincs": self.maxincs,

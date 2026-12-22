@@ -240,6 +240,10 @@ class TestKeySetMatchesReadSites:
     _TORCH_ONLY_REASONS = {
         "device": "this backend always runs on CPU; there is no device to select",
         "dtype": "this backend always computes in float64; there is no dtype to choose",
+        "float32_ll_tol": (
+            "a tolerance for float32 fits (issue #362); this backend's float64 "
+            "fits use the reference's strict comparison"
+        ),
         "keep_best": (
             "the best-iterate restore (issue #51) is not ported to this "
             "backend's fit loop"

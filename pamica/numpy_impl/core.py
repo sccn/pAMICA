@@ -286,6 +286,9 @@ def _torch_only_options() -> frozenset:
       select.
     - ``dtype``: this backend always computes in float64; there is no dtype
       to choose.
+    - ``float32_ll_tol``: the likelihood-decrease tolerance of a float32 fit
+      (issue #362); this backend's float64 fits use the reference's strict
+      comparison.
     - ``keep_best``: the best-iterate restore (issue #51) is not ported to
       this backend's fit loop.
     - ``kurt_start``/``num_kurt``/``kurt_int``: the kurtosis-switch schedule
@@ -3262,7 +3265,7 @@ class AMICA:
         # lrate, and once maxdecs decreases have accrued, ratchet the ceilings
         # (lrate0; the rho rate; newtrate under Newton) down and continue --
         # NOT stop. Only a lrate/gradient floor terminates on a decrease.
-        if self.ll[-1] < self.ll[-2]:
+        if schedule.is_ll_decrease(self.ll[-1], self.ll[-2], is_float32=False):
             if self.lrate <= self.minlrate or (
                 grad_norm is not None and grad_norm <= self.min_grad_norm
             ):
@@ -3295,7 +3298,7 @@ class AMICA:
         # Small likelihood increase (Fortran :1084-1096): stop after maxincs
         # consecutive tiny gains; reset on any larger gain.
         if self.use_min_dll:
-            if self.ll[-1] - self.ll[-2] < self.min_dll:
+            if schedule.is_small_gain(self.ll, self.min_dll, is_float32=False):
                 numincs += 1
                 if numincs > self.maxincs:
                     return (

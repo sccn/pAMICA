@@ -11,6 +11,11 @@ in one place, so the three backends cannot drift apart and no gate can compare
 the 0-based index with a 1-based setting again: the Newton switch did exactly
 that until issue #335, and started one iteration late in all three backends.
 
+The two likelihood comparisons those loops act on, the decrease that lowers the
+learning rate and the small gain behind ``min_dll``, are decided here too, with
+the float32 tolerance of issue #362 (:func:`is_ll_decrease`,
+:func:`is_small_gain`).
+
 Only the *decisions* live here: each backend still runs its own loop and calls
 these predicates with its own counters (``.rules/backend_parity.md``). So does
 the validation of the settings they read (:func:`validate_iteration_setting`),
@@ -20,7 +25,9 @@ the same message.
 
 from __future__ import annotations
 
+import math
 import numbers
+from collections.abc import Sequence
 
 # The reference steps A only when ``mod(iter, share_iter) > 5`` once
 # ``iter >= share_start`` (amica15.f90:1803), so it holds A on the 6 iterations
@@ -28,6 +35,13 @@ import numbers
 _SHARE_FREEZE_LAST_REMAINDER = 5
 # The smallest ``share_iter`` that leaves A an update in every cycle.
 SHARE_ITER_MIN = _SHARE_FREEZE_LAST_REMAINDER + 2
+
+# float32 machine epsilon, 2**-23 (``numpy.finfo(numpy.float32).eps``).
+_FLOAT32_EPS = 2.0**-23
+# The default ``float32_ll_tol``: how far, relative to ``max(1, |LL|)``, a
+# float32 log-likelihood may fall before it counts as a decrease (issue #362,
+# ADR 0009, which records the measurements behind the factor of 8).
+FLOAT32_LL_TOL = 8 * _FLOAT32_EPS
 
 
 def reference_iteration(index: int) -> int:
@@ -198,3 +212,76 @@ def within_restart_window(index: int, restartiter: int) -> bool:
     a fresh draw (``iter .le. restartiter``, amica15.f90:1022): the first
     ``restartiter`` iterations, so ``restartiter=0`` disables the recovery."""
     return reference_iteration(index) <= restartiter
+
+
+def validate_float32_ll_tol(value: object) -> None:
+    """Raise ``ValueError`` unless ``float32_ll_tol`` is a finite real number of
+    at least 0. A NaN would make every comparison in :func:`is_ll_decrease`
+    false and an infinite value would do the same, so either would silently
+    switch off the likelihood-decrease response."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, numbers.Real)
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(
+            f"float32_ll_tol must be a finite number >= 0, got {value!r} "
+            "(0 counts every float32 log-likelihood decrease, as the "
+            "reference's comparison does)"
+        )
+
+
+def is_ll_decrease(
+    ll: float,
+    prev_ll: float,
+    *,
+    is_float32: bool,
+    float32_ll_tol: float = FLOAT32_LL_TOL,
+) -> bool:
+    """Whether the log-likelihood fell from ``prev_ll`` to ``ll``, for the
+    learning-rate response (``LL(iter) < LL(iter-1)``, amica15.f90:1056).
+
+    A float64 fit uses the reference's strict comparison and ignores
+    ``float32_ll_tol``. A float32 fit counts a decrease only when it exceeds
+    ``float32_ll_tol * max(1, |prev_ll|)``: once the gains per iteration fall
+    below what a float32 log-likelihood resolves, its rounding error makes it
+    step down as often as up, and halving ``lrate`` on each of those steps ends
+    a long fit on the ``lrate`` floor (issue #362). ``float32_ll_tol=0`` is the
+    strict comparison again.
+    """
+    if not is_float32:
+        return ll < prev_ll
+    return prev_ll - ll > float32_ll_tol * max(1.0, abs(prev_ll))
+
+
+def is_small_gain(
+    ll_history: Sequence[float],
+    min_dll: float,
+    *,
+    is_float32: bool,
+    float32_ll_tol: float = FLOAT32_LL_TOL,
+) -> bool:
+    """Whether the latest log-likelihood gain is below ``min_dll``, for the
+    small-gain stop (``LL(iter) - LL(iter-1) < min_dll``,
+    amica15.f90:1079). ``ll_history`` holds at least two values.
+
+    A float64 fit uses the reference's one-iteration difference. In float32 that
+    difference cannot show a gain below the tolerance of :func:`is_ll_decrease`
+    (the default ``min_dll=1e-9`` is hundreds of times below one rounding step),
+    so rounding alone could give ``maxincs`` non-gains in a row while the fit
+    was still improving (issue #362). A float32 fit therefore measures a
+    ``min_dll`` below the tolerance over the number of iterations in which it
+    adds up to the tolerance, and reports no small gain until the history is
+    that long. A decrease beyond the tolerance is a small gain at once, as in
+    the reference. A ``min_dll`` at or above the tolerance, and any ``min_dll``
+    under ``float32_ll_tol=0``, uses the one-iteration difference.
+    """
+    ll, prev_ll = ll_history[-1], ll_history[-2]
+    tol = float32_ll_tol * max(1.0, abs(prev_ll)) if is_float32 else 0.0
+    if not 0 < min_dll < tol:
+        return ll - prev_ll < min_dll
+    if prev_ll - ll > tol:
+        return True
+    span = math.ceil(tol / min_dll)
+    return len(ll_history) > span and ll - ll_history[-1 - span] < tol

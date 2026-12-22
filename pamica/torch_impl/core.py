@@ -433,6 +433,17 @@ class AMICATorchNG:
         *ceiling* is ratcheted down (Fortran ``maxdecs``). The decreases need
         not be consecutive: the count resets only at each ratchet and when
         Newton switches on, as in the reference (amica15.f90:1062-1076).
+    float32_ll_tol : float, default=8 * float32 epsilon (9.5e-7)
+        How far the log-likelihood of a ``dtype=torch.float32`` fit may fall
+        in one iteration, relative to ``max(1, |LL|)``, before the fall counts
+        as a decrease and lowers the learning rate
+        (:func:`pamica.schedule.is_ll_decrease`, issue #362, ADR 0009). Late in
+        a long fit the true gains drop below float32 resolution, and halving
+        ``lrate`` on every rounding error ended such fits on the ``lrate``
+        floor. It also sets how a float32 fit reads a ``min_dll`` below its
+        resolution (see ``min_dll``). ``0`` counts every decrease, as the
+        reference does. A float64 fit ignores it and always uses the
+        reference's strict comparison.
     use_min_dll : bool, default=True
         Enable the small-likelihood-increase stop (Fortran ``use_min_dll``,
         amica15_header.f90:24/74; amica15.f90:1078-1090): once the per-
@@ -447,7 +458,12 @@ class AMICATorchNG:
         Threshold for ``use_min_dll``, on the log-likelihood's own scale
         (mean log-likelihood per sample-channel, matching ``ll_history`` --
         see ``amica15.f90:1770``, which normalizes ``LL(iter)`` by
-        ``numgoodsum*nw`` before this comparison in the reference).
+        ``numgoodsum*nw`` before this comparison in the reference). A float32
+        fit cannot resolve a gain this small in one iteration, so for a
+        ``min_dll`` below its tolerance (``float32_ll_tol``) it measures the
+        gain over ``tolerance / min_dll`` iterations instead: thousands at the
+        default, 33 for ``min_dll=1e-7`` at a log-likelihood of -3.4
+        (:func:`pamica.schedule.is_small_gain`, issue #362).
     maxincs : int, default=5
         Number of consecutive small-gain iterations tolerated before
         ``use_min_dll`` stops the fit (Fortran ``maxincs``, not itself
@@ -725,6 +741,7 @@ class AMICATorchNG:
         minlrate: float = 1e-12,
         lratefact: float = 0.5,
         maxdecs: int = 5,
+        float32_ll_tol: float = schedule.FLOAT32_LL_TOL,
         use_min_dll: bool = True,
         min_dll: float = 1e-9,
         maxincs: int = 5,
@@ -798,6 +815,8 @@ class AMICATorchNG:
         self.minlrate = minlrate
         self.lratefact = lratefact
         self.maxdecs = maxdecs
+        schedule.validate_float32_ll_tol(float32_ll_tol)
+        self.float32_ll_tol = float32_ll_tol
 
         # Convergence stops (issue #207), Fortran-faithful defaults (both
         # amica15_header.f90:24/74 flags default True): the small-
@@ -2887,7 +2906,9 @@ class AMICATorchNG:
             # Learning-rate control, ported from Fortran (amica15.f90:1051-1097).
             # Natural-gradient/Newton ascent is not monotonic at a fixed rate:
             # when the log-likelihood decreases, anneal the working lrate (and the
-            # working rho rate). If decreases persist for maxdecs iterations,
+            # working rho rate). A float32 fit counts only a decrease beyond its
+            # rounding error (schedule.is_ll_decrease, issue #362); a float64 fit
+            # counts every one. If decreases persist for maxdecs iterations,
             # ratchet the *ceilings* down (lrate_cap; rholrate_cap and, under
             # Newton, newtrate once past newt_start) so the per-iteration ramp can
             # no longer re-inflate lrate back to the overshooting value -- without
@@ -2930,7 +2951,12 @@ class AMICATorchNG:
             # section a direct, reviewable port of amica15.f90:1051-1098.
             have_prev = len(self.ll_history) > 1
             leave = False
-            if have_prev and ll < self.ll_history[-2]:
+            if have_prev and schedule.is_ll_decrease(
+                ll,
+                self.ll_history[-2],
+                is_float32=self.dtype == torch.float32,
+                float32_ll_tol=self.float32_ll_tol,
+            ):
                 # ndtmpsum is the SAME per-iteration value use_grad_norm reads
                 # below (amica15.f90:1058's ``.or. (ndtmpsum .le. min_nd)``,
                 # issue #207 gap 3): this is what makes lrate stopping robust
@@ -2975,9 +3001,16 @@ class AMICATorchNG:
             # always "less than" a positive min_dll, so it also increments
             # numincs there, matching Fortran exactly). numincs resets to 0 on
             # any gain >= min_dll; stops only after MORE than maxincs
-            # *consecutive* small gains.
+            # *consecutive* small gains. A float32 fit measures a min_dll below
+            # its resolution over more than one iteration
+            # (schedule.is_small_gain, issue #362).
             if have_prev and self.use_min_dll:
-                if ll - self.ll_history[-2] < self.min_dll:
+                if schedule.is_small_gain(
+                    self.ll_history,
+                    self.min_dll,
+                    is_float32=self.dtype == torch.float32,
+                    float32_ll_tol=self.float32_ll_tol,
+                ):
                     numincs += 1
                     if numincs > self.maxincs:
                         logger.warning(
@@ -4136,6 +4169,7 @@ class AMICATorchNG:
             "minlrate": self.minlrate,
             "lratefact": self.lratefact,
             "maxdecs": self.maxdecs,
+            "float32_ll_tol": float(self.float32_ll_tol),
             # Convergence stops (issue #207); fixed hyperparameters, not
             # annealed during fit, so no mutated counterpart in ``extra``
             # (unlike lrate/newtrate/rholrate) is needed.
