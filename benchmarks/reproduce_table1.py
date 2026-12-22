@@ -63,7 +63,7 @@ Usage
     # numbers will be noisier than Table 1's, especially the multi-model
     # rows, which are estimator-spread-dominated even at full budget):
     uv run python benchmarks/reproduce_table1.py --tier bundled \\
-        --n-seeds 2 --max-iter 100 --multimodel-runs 3 --multimodel-max-iter 30
+        --n-seeds 2 --max-iter 100 --multimodel-runs 2 --multimodel-max-iter 20
 """
 
 from __future__ import annotations
