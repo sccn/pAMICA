@@ -29,7 +29,7 @@ bibliography: paper.bib
 
 # Summary
 
-Independent Component Analysis (ICA) separates electroencephalographic and magnetoencephalographic (EEG/MEG) recordings into maximally independent sources that isolate brain, muscle, and artifact activities for downstream analysis [@makeig1995independent; @vigario1997independent; @iversen2019megeeg].
+Independent Component Analysis (ICA) separates electro`\-`{=latex}encephalographic and magneto`\-`{=latex}encephalographic (EEG/MEG) recordings into maximally independent sources that isolate brain, muscle, and artifact activities for downstream analysis [@makeig1995independent; @vigario1997independent; @iversen2019megeeg].
 Adaptive Mixture ICA (AMICA) [@palmer2006super; @palmer2007modeling; @palmer2012amica] models each source with a flexible, self-adjusting probability density and lets several ICA models coexist,
 one per segment of a recording.
 Among the algorithms benchmarked by @delorme2012independent it returned the least dependent and most dipolar decompositions,
