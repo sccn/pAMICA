@@ -64,7 +64,7 @@ the default run prints exactly the report it always has.
 `--backend mlx` on a host without MLX stops before running anything, with exit status 2 and the install hint.
 
 The reference binary is resolved as before:
-by default the native engine (`PAMICA_NATIVE_BINARY`, or the release binary for the host, cached after the first download),
+by default the native engine (`PAMICA_NATIVE_BINARY`, or the newest release's binary for the host, cached by release tag),
 falling back, with a warning, to the bundled macOS x86_64 `amica15mac`, which cannot be seeded;
 `--fortran-binary PATH` runs a specific binary.
 
@@ -80,8 +80,8 @@ uv run python validate_implementations.py --backend all \
 ```
 
 The reference is pinned to that explicit release binary (the first line downloads it and verifies its checksum) rather than to the default resolution,
-because the resolver caches its `latest` download without refreshing it,
-so on a machine that fetched an earlier release the default can run an older binary than the one these rows were measured with.
+because the default follows the newest release.
+Pinning `v0.3.3` keeps the comparison on the binary these rows were measured with when a new release is published.
 
 | Backend | Precision | Final LL | LL difference from Fortran | Mean matched correlation | Min matched correlation | Amari distance | Runtime (s) | Expected bar |
 |---|---|---:|---:|---:|---:|---:|---:|---|

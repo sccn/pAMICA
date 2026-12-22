@@ -49,15 +49,25 @@ To run as that file or an EEGLAB-written one configures the binary, pass the fil
 
 ## Binary resolution and caching
 
-On the first run for a given host, the engine downloads the matching release
-asset and caches it, so later runs are offline:
+The engine downloads each release's binary for the host once and caches it under the release tag:
 
-- **Cache location:** `~/.cache/pamica/bin/<version>/` (or
-  `$XDG_CACHE_HOME/pamica/bin/`; override with `PAMICA_NATIVE_CACHE`).
-- **A cached binary is not checked again:**
-  `resolve()` returns the file in the cache whenever it exists, including the `latest` alias.
-  If the cached binary does not start, for example the 0.4.0 Linux asset on a host with glibc 2.28,
-  delete `~/.cache/pamica/bin/latest/` (or the directory `PAMICA_NATIVE_CACHE` names), and the next run downloads the current release's binary.
+- **Cache location:** `<cache>/<tag>/<asset>`, for example `~/.cache/pamica/bin/v0.4.0/amica15-linux-x64`.
+  `<cache>` is `~/.cache/pamica/bin`, or `$XDG_CACHE_HOME/pamica/bin` when that variable is set; `PAMICA_NATIVE_CACHE` overrides both.
+- **`version="latest"` (the default) follows new releases:**
+  every call looks up the newest release tag on GitHub, with a 5-second timeout, and downloads that release's binary if it is not cached yet.
+- **A pinned `version`, such as `"v0.3.3"`, stays on that release:**
+  once its binary is cached, it needs no network.
+- **Fallback:** if the lookup or the download fails, or the cache directory cannot be written,
+  `"latest"` uses the newest cached release and logs a warning with the reason, the tag and the path.
+  A shared read-only cache therefore keeps working when a new release is published.
+  A binary under `latest/`, where pamica 0.4.0 and earlier cached the default, has no recorded release,
+  so it is used only when no tagged binary is cached.
+  With nothing cached, the resolver raises an error.
+- **Offline use:** `pamica.native.resolve(download=False)` never uses the network.
+  It returns the newest cached release (or `latest/`, as above) without a warning, or the cached binary of a pinned `version`, and raises an error when there is none.
+- **Which binary ran:** the `pamica.native.resolver` logger reports the release tag, SHA-256 and path of the binary in use at `INFO` level.
+- **Replacing a binary that does not start,** for example the 0.4.0 Linux asset on a host with glibc 2.28:
+  run `python -m pamica.native` while connected to cache the newest release, which later offline runs then use.
 - **Integrity:** the download is staged in a temporary directory, verified
   against its `.sha256` release asset, marked executable, and only then moved
   atomically into the cache. A file therefore exists at the cache path only once
@@ -76,7 +86,7 @@ offline or CI environment):
 ```bash
 python -m pamica.native                 # download + cache the latest release binary
 python -m pamica.native --version v0.2.1 # a specific release
-python -m pamica.native --print         # print where it resolves to; do not download
+python -m pamica.native --print         # print the cached binary's path; no network
 ```
 
 ## Using a local build
