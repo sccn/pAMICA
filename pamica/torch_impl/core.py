@@ -1381,8 +1381,9 @@ class AMICATorchNG:
         return logV, b_list, z_list, y_list, azrho_list
 
     def _block_sample_ll(self, X: torch.Tensor) -> torch.Tensor:
-        """Per-sample total log-likelihood for a data block (the rejection
-        statistic; Fortran ``P``/``loglik``, amica17.f90:1372)."""
+        """Per-sample total log-likelihood for a data block (Fortran
+        ``P``/``loglik``, amica17.f90:1372): the quantity ``_get_block_updates``
+        returns as ``ll_samples``, without the sufficient statistics."""
         logV, *_ = self._forward(X)
         return torch.logsumexp(logV, dim=1)  # (batch,)
 
@@ -1561,8 +1562,9 @@ class AMICATorchNG:
             good set under ``do_reject``.
         stash_llt : bool, default=False
             Scatter each block's per-sample ``logV``/``ll_samples`` into the
-            ``_llt_logv``/``_llt_ll`` buffers as it goes, so the LLt output
-            never needs a second pass over the data (issue #157). Only the
+            ``_llt_logv``/``_llt_ll`` buffers as it goes, so neither the LLt
+            output (issue #157) nor the ``do_reject`` statistic (issue #298)
+            needs a second pass over the data. Only the
             training loop sets this; the ``_tune_block_size`` probes leave the
             buffers untouched, so the tuner still leaves no state behind. The
             per-sample values are dropped from the returned dict either way --
@@ -3012,14 +3014,16 @@ class AMICATorchNG:
             # counts it; issue #335). Fortran rejects using the per-sample
             # log-likelihood from THIS iteration's E-step, i.e. the PRE-update
             # parameters (loglik is stored in get_updates_and_likelihood before
-            # update_params runs). Capture it here, before _update_parameters,
-            # to match that ordering.
+            # update_params runs). That E-step stashed it, so read it from there,
+            # as the NumPy and MLX backends do, rather than score the good set
+            # again (issue #298). Indexing with good_idx copies, so
+            # _reject_outliers can zero the dropped samples' stash entries.
             will_reject = schedule.rejection_due(
                 self.do_reject, it, self.rejstart, self.rejint, self.numrej, self.maxrej
             )
             if will_reject:
-                assert self.good_idx is not None
-                reject_ll = self._sample_ll(self.good_idx, X_t)
+                assert self.good_idx is not None and self._llt_ll is not None
+                reject_ll = self._llt_ll[self.good_idx]
             else:
                 reject_ll = None
 
@@ -3214,15 +3218,6 @@ class AMICATorchNG:
         self._llt_ll = None
 
         return self
-
-    def _sample_ll(self, good_idx: torch.Tensor, X_t: torch.Tensor) -> torch.Tensor:
-        """Per-sample total log-likelihood over ``good_idx``, block by block, in
-        ``good_idx`` order (so a keep-mask over the result maps back correctly)."""
-        parts = [
-            self._block_sample_ll(X_t[:, good_idx[start : start + self.block_size]])
-            for start in range(0, int(good_idx.numel()), self.block_size)
-        ]
-        return torch.cat(parts)
 
     def _reject_outliers(self, ll_vec: torch.Tensor):
         """Permanently drop samples whose (pre-update) log-likelihood is a low
