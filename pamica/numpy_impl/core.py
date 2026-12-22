@@ -1817,7 +1817,9 @@ class AMICA:
         else:
             # The reference still divides each channel by its standard deviation
             # (amica15.f90:516-526, issue #328); shared by every array backend.
-            self.sphere, self.sldet = variance_normalization(data)
+            self.sphere, self.sldet = variance_normalization(
+                data, mean_removed=self.do_mean
+            )
             data = np.dot(self.sphere, data)
 
         # self.sphere was just (re)built: any cached back-map now describes a

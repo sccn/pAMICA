@@ -1176,7 +1176,9 @@ class AMICATorchNG:
         else:
             # The reference still divides each channel by its standard deviation
             # (amica15.f90:516-526, issue #328); shared by every array backend.
-            sphere_np, sldet = variance_normalization(X_cpu.numpy())
+            sphere_np, sldet = variance_normalization(
+                X_cpu.numpy(), mean_removed=self.do_mean
+            )
             sphere = torch.from_numpy(sphere_np)
             X_cpu = sphere @ X_cpu
 

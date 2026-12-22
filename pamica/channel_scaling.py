@@ -39,7 +39,9 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-def variance_normalization(data: np.ndarray) -> Tuple[np.ndarray, float]:
+def variance_normalization(
+    data: np.ndarray, *, mean_removed: bool
+) -> Tuple[np.ndarray, float]:
     """The reference's ``do_sphere 0`` sphere and its likelihood term.
 
     Parameters
@@ -47,6 +49,9 @@ def variance_normalization(data: np.ndarray) -> Tuple[np.ndarray, float]:
     data : ndarray, shape (n_channels, n_samples)
         The data after mean removal, or the raw data with ``do_mean=False``.
         Its second moments are taken as they are, without centering.
+    mean_removed : bool
+        The backend's ``do_mean``. If True, a constant channel counts as having
+        zero variance; see Notes.
 
     Returns
     -------
@@ -59,6 +64,14 @@ def variance_normalization(data: np.ndarray) -> Tuple[np.ndarray, float]:
 
     Notes
     -----
+    Subtracting the mean from a constant float64 channel can leave round-off
+    instead of zeros, whose tiny variance would pass the ``> 0`` test: a channel
+    held at 5.3 got a scale of 5.6e14, and ``pinv(sphere)`` then returned zero for
+    every other channel. The reference reads float32 files, whose sums are exact,
+    so the same channel has variance zero there. After mean removal a channel
+    whose samples are all equal is therefore scaled by zero. Without mean removal
+    a nonzero constant has a positive second moment and is scaled by it.
+
     A NaN variance fails the ``> 0`` test and also gives a zero row. Multiplying
     the NaN samples by zero leaves them NaN, so a fit on such data still ends
     as a degenerate one. One WARNING names the channels with a zero row.
@@ -66,13 +79,16 @@ def variance_normalization(data: np.ndarray) -> Tuple[np.ndarray, float]:
     data = np.asarray(data, dtype=np.float64)
     variances = np.einsum("ij,ij->i", data, data) / data.shape[1]
     positive = variances > 0.0
+    if mean_removed:
+        positive &= data.min(axis=1) != data.max(axis=1)
     scale = np.zeros_like(variances)
     scale[positive] = 1.0 / np.sqrt(variances[positive])
     if not positive.all():
         logger.warning(
             "do_sphere=False: channel(s) %s (0-based) have zero or NaN variance "
-            "and are scaled by zero, as in the reference. Consider dropping them "
-            "before fitting.",
+            "and are scaled by zero, as in the reference. The fit still has one "
+            "source per channel, so its likelihood can collapse; drop these "
+            "channels before fitting.",
             np.flatnonzero(~positive).tolist(),
         )
     return np.diag(scale), float(np.sum(0.5 * np.log(scale[positive])))

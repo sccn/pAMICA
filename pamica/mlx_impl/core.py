@@ -1113,7 +1113,7 @@ class AMICAMLXNG:
         else:
             # The reference still divides each channel by its standard deviation
             # (amica15.f90:516-526, issue #328); shared by every array backend.
-            sphere, sldet = variance_normalization(Xc)
+            sphere, sldet = variance_normalization(Xc, mean_removed=self.do_mean)
             Xc = sphere @ Xc
 
         self.mean = mx.array(mean.astype(np.float32))

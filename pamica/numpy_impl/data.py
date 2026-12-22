@@ -201,7 +201,7 @@ def preprocess_data(
     else:
         # The reference still divides each channel by its standard deviation
         # (amica15.f90:516-526, issue #328).
-        sphere, _ = variance_normalization(data)
+        sphere, _ = variance_normalization(data, mean_removed=do_mean)
         data = np.dot(sphere, data)
 
     return data, mean, sphere

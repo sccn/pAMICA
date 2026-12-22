@@ -16,7 +16,7 @@ the sphering branch allocates (:470), and the v0.3.3 macOS build hangs there.
 PyTorch and NumPy always run, so a divergence between them cannot land. MLX is
 an optional Apple-Silicon backend, and its checks skip one by one. The data are
 the bundled sample electroencephalography (EEG) recording (32 channels x 30504
-frames), with one channel zeroed for the flat-channel tests and one sample set
+frames), with one channel held constant for the flat-channel tests and one sample set
 to NaN for the degenerate-fit test.
 
 Measured on an Apple M4 Pro over 8 iterations, one and two models, mean removal
@@ -55,6 +55,8 @@ NMIX = 3
 SEED = 42
 ITERATIONS = 5
 FLAT_CHANNEL = 5
+# A dead channel at zero, and one stuck at an offset float64 cannot remove exactly.
+FLAT_LEVELS = [0.0, 5.3]
 
 BACKENDS = ["torch", "numpy", "mlx"]
 
@@ -141,11 +143,10 @@ def real_data() -> np.ndarray:
     )
 
 
-@pytest.fixture(scope="module")
-def flat_data(real_data) -> np.ndarray:
-    """The recording with one dead channel (all zeros)."""
-    X = real_data.copy()
-    X[FLAT_CHANNEL] = 0.0
+def _with_flat_channel(X: np.ndarray, level: float) -> np.ndarray:
+    """The recording with one dead channel, held at ``level``."""
+    X = X.copy()
+    X[FLAT_CHANNEL] = level
     return X
 
 
@@ -169,7 +170,7 @@ def fits(real_data) -> Callable[..., Fit]:
 @pytest.mark.parametrize("do_mean", [True, False])
 def test_rule_matches_the_fortran_loop(real_data, do_mean):
     data = _demean(real_data, do_mean)
-    S, sldet = variance_normalization(data)
+    S, sldet = variance_normalization(data, mean_removed=do_mean)
     S_ref, sldet_ref = _reference_branch(data)
     assert S.shape == (NW, NW)  # numeigs = nx
     np.testing.assert_allclose(S, S_ref, rtol=1e-12, atol=0)
@@ -180,7 +181,7 @@ def test_without_mean_removal_the_second_moment_is_uncentered(real_data):
     """The reference's covariance is X X^T / N of whatever the mean step left
     (amica15.f90:371-386), so do_mean=False scales by the root mean square. The
     channel means of this recording are large enough to tell the two apart."""
-    S, _ = variance_normalization(real_data)
+    S, _ = variance_normalization(real_data, mean_removed=False)
     rms = np.sqrt((real_data**2).mean(axis=1))
     np.testing.assert_allclose(np.diag(S), 1.0 / rms, rtol=1e-12)
     assert np.max(np.abs(np.diag(S) * real_data.std(axis=1) - 1.0)) > 0.1
@@ -188,27 +189,45 @@ def test_without_mean_removal_the_second_moment_is_uncentered(real_data):
 
 def test_sldet_is_the_references_half_log_determinant(real_data):
     """0.5*log(S(i,i)) sums to half of log|det S| (amica15.f90:524)."""
-    S, sldet = variance_normalization(_demean(real_data, True))
+    S, sldet = variance_normalization(_demean(real_data, True), mean_removed=True)
     assert sldet == pytest.approx(0.5 * np.log(np.diag(S)).sum(), rel=1e-12)
 
 
-def test_flat_channel_gets_a_zero_row_and_a_warning(flat_data, real_data, caplog):
-    data = _demean(flat_data, True)
+@pytest.mark.parametrize("level", FLAT_LEVELS)
+def test_flat_channel_gets_a_zero_row_and_a_warning(real_data, caplog, level):
+    """At any constant level: 5.3 leaves round-off after mean removal, which the
+    literal ``> 0`` test would scale by about 5.6e14."""
+    zeroed = _demean(_with_flat_channel(real_data, 0.0), True)
+    S_ref, sldet_ref = _reference_branch(zeroed)
+    data = _demean(_with_flat_channel(real_data, level), True)
     with caplog.at_level(logging.WARNING, logger="pamica.channel_scaling"):
-        S, sldet = variance_normalization(data)
-        assert [f"channel(s) [{FLAT_CHANNEL}]" in m for m in caplog.messages] == [True]
-        S_ref, sldet_ref = _reference_branch(data)
-        np.testing.assert_allclose(S, S_ref, rtol=1e-12, atol=0)
-        assert not S[FLAT_CHANNEL].any()
-        assert sldet == pytest.approx(sldet_ref, rel=1e-12)
-        caplog.clear()
-        variance_normalization(_demean(real_data, True))
+        S, sldet = variance_normalization(data, mean_removed=True)
+    assert len(caplog.messages) == 1
+    assert f"channel(s) [{FLAT_CHANNEL}]" in caplog.messages[0]
+    np.testing.assert_allclose(S, S_ref, rtol=1e-12, atol=0)
+    assert not S[FLAT_CHANNEL].any()
+    assert sldet == pytest.approx(sldet_ref, rel=1e-12)
+
+
+def test_healthy_channels_raise_no_warning(real_data, caplog):
+    with caplog.at_level(logging.WARNING, logger="pamica.channel_scaling"):
+        variance_normalization(_demean(real_data, True), mean_removed=True)
     assert caplog.messages == []
+
+
+def test_without_mean_removal_a_constant_channel_keeps_its_second_moment(real_data):
+    """Its second moment is positive, so the reference scales it like any other."""
+    data = _with_flat_channel(real_data, 5.3)
+    S, sldet = variance_normalization(data, mean_removed=False)
+    S_ref, sldet_ref = _reference_branch(data)
+    np.testing.assert_allclose(S, S_ref, rtol=1e-12, atol=0)
+    assert S[FLAT_CHANNEL, FLAT_CHANNEL] == pytest.approx(1 / 5.3, rel=1e-12)
+    assert sldet == pytest.approx(sldet_ref, rel=1e-12)
 
 
 def test_preprocess_data_applies_the_rule(real_data):
     data, mean, sphere = preprocess_data(real_data, do_mean=True, do_sphere=False)
-    S, _ = variance_normalization(real_data - mean)
+    S, _ = variance_normalization(real_data - mean, mean_removed=True)
     np.testing.assert_array_equal(sphere, S)
     np.testing.assert_allclose(data.std(axis=1), 1.0, rtol=1e-12)
 
@@ -230,7 +249,7 @@ def test_fit_sees_the_scaled_data_and_reports_sldet(fits, real_data, backend):
     sphere is the identity and its sldet zero, so the trajectories differ only by
     the constant sldet / nw that the likelihood carries."""
     fit = fits(backend)
-    S, sldet = variance_normalization(_demean(real_data, True))
+    S, sldet = variance_normalization(_demean(real_data, True), mean_removed=True)
     scaled = _fit(backend, S @ _demean(real_data, True))
     atol = 1e-3 if backend == "mlx" else 1e-7
     np.testing.assert_allclose(scaled.sphere, np.eye(NW), rtol=0, atol=1e-12)
@@ -272,17 +291,28 @@ def test_mlx_follows_the_torch_trajectory(fits, do_mean, n_models):
 
 
 # --- edge cases on every backend ---------------------------------------------
+@pytest.mark.parametrize("level", FLAT_LEVELS)
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_flat_channel_fits_at_full_width(flat_data, backend):
+def test_flat_channel_fits_at_full_width(real_data, backend, level):
     """The reference keeps every dimension (numeigs = nx) and gives the flat
-    channel a zero row. The fit stays finite, and no component maps to it."""
-    fit = _fit(backend, flat_data)
-    S_ref, sldet_ref = _reference_branch(_demean(flat_data, True))
+    channel a zero row, so no component maps to it and the others keep their
+    maps. Two iterations: on the third the likelihood collapses, in a local build
+    of the reference as in pamica (docs/guides/amica-differences.md)."""
+    zeroed = _with_flat_channel(real_data, 0.0)
+    S_ref, sldet_ref = _reference_branch(_demean(zeroed, True))
+    fit = _fit(backend, _with_flat_channel(real_data, level), max_iter=2)
     assert fit.n_sources == NW
     np.testing.assert_allclose(fit.sphere, S_ref, rtol=1e-11, atol=0)
     assert fit.sldet == pytest.approx(sldet_ref, rel=1e-11)
-    assert np.isfinite(fit.ll).all() and np.isfinite(fit.A).all()
     np.testing.assert_allclose(fit.sensor_maps[FLAT_CHANNEL], 0.0, atol=1e-12)
+    # Every fit is compared with one shared anchor, PyTorch on the zeroed channel.
+    anchor = _fit("torch", zeroed, max_iter=2)
+    atol = 1e-3 if backend == "mlx" else 1e-9
+    np.testing.assert_allclose(fit.ll, anchor.ll, rtol=0, atol=atol)
+    scale = np.abs(anchor.sensor_maps).max()
+    np.testing.assert_allclose(
+        fit.sensor_maps, anchor.sensor_maps, rtol=0, atol=atol * scale
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
