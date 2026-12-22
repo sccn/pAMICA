@@ -36,6 +36,16 @@ The 0.4.0 assets stay as published, so this fix reaches users with the next rele
 **If you ran `AMICANative` with 0.4.0 on a host with glibc 2.28, delete the cached binary after upgrading** (`~/.cache/pamica/bin/latest/`, or the directory `PAMICA_NATIVE_CACHE` names).
 A cached binary is used without being checked again, so the unusable one would otherwise be picked up again.
 
+### Performance
+
+**Outlier rejection on the PyTorch backend no longer scores the data a second time.**
+With `do_reject=True`, each rejection pass ran an extra forward pass over the retained samples
+to compute the log-likelihoods it thresholds.
+It now reads the values that iteration's expectation step stored, as the NumPy and MLX backends already do (issue #298).
+On the bundled sample EEG data, with one and two models, the rejected samples, the log-likelihood trajectory
+and the fitted parameters are bit-identical to before (up to 20 iterations with five rejection passes;
+float64 on the CPU, float32 on the CPU and an Apple GPU).
+
 ### Persistence and exports
 
 **Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**
