@@ -83,9 +83,14 @@ The engine downloads each release's binary for the host once and caches it under
   atomically into the cache. A file therefore exists at the cache path only once
   it has passed its checksum; a failed or tampered download never runs.
 - **Platforms:** prebuilt binaries are attached to each release for macOS arm64,
-  Linux x64, Linux arm64 and Windows x64. Windows arm64 has no native Fortran
-  toolchain yet ([#173](https://github.com/sccn/pAMICA/issues/173)); it maps to
-  the x64 binary, which runs under Windows 11 ARM's x64 emulation.
+  Linux x64, Linux arm64 and Windows x64. Windows arm64 remains unavailable as a
+  native binary (checked 2026-12-22, [#173](https://github.com/sccn/pAMICA/issues/173)):
+  MSYS2 `CLANGARM64` still lacks `mingw-w64-clang-aarch64-gcc-fortran`
+  (`release-binaries.yml` keeps it as an experimental `continue-on-error` job;
+  alternative `flang`/`lfortran` packages exist there but are unverified with
+  `native/build.sh` and `amica15.f90`). `pamica.native.resolver` therefore maps
+  `windows-arm64` to `amica15-windows-x64.exe`, which runs under Windows 11 ARM's
+  x64 emulation.
   The Linux binaries need glibc 2.28 or newer.
   That covers Red Hat Enterprise Linux 8 and its rebuilds (Rocky Linux, AlmaLinux), Ubuntu 20.04, Debian 10 and later releases of each.
   The release job checks the floor on every build; the 0.4.0 Linux assets need glibc 2.38.
