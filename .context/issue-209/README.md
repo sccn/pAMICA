@@ -1,5 +1,10 @@
 # Issue #209: matched-stopping precision experiment
 
+> **Superseded by [`.context/issue-361/`](../issue-361/).**
+> The experiment that closed #209 ran there on the bundled sample, with `controlled_precision.py`:
+> it adds MLX, a shared start for the reference (issue #359) and the float32 tolerance of issue #362.
+> The harness below was never run at full size; it stays for a repeat on CUDA or on the 70-channel recording.
+
 This directory is the **prep half** of #209 (approved plan: prepare the harness now, run it
 on the RTX 4090 box separately, then rewrite `docs/guides/validation.md` from the results).
 It contains only the experiment script; **no result files are committed here yet**.
