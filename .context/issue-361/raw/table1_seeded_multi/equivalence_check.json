@@ -1,0 +1,24 @@
+{
+  "seeded": {
+    "corr": {
+      "diff_between_minus_within_fortran": 0.003149054694352671,
+      "inside_pm_0.05": true,
+      "pairwise_tost_p_retired": 1.694344546516098e-33,
+      "run_bootstrap_90ci": [
+        -0.006464793467662755,
+        0.012149809074463187
+      ],
+      "run_bootstrap_90ci_inside_pm_0.05": true
+    },
+    "amari": {
+      "diff_between_minus_within_fortran": 0.005607251412529879,
+      "inside_pm_0.05": true,
+      "pairwise_tost_p_retired": 6.011848248869156e-134,
+      "run_bootstrap_90ci": [
+        0.001596353827779118,
+        0.01001369992655028
+      ],
+      "run_bootstrap_90ci_inside_pm_0.05": true
+    }
+  }
+}
