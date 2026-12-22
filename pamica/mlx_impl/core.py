@@ -98,7 +98,8 @@ import logging
 import math
 import time
 import zipfile
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import IO, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 # mlx ships as a compiled extension with no type stubs, so ty cannot resolve
 # it statically even when installed; scope the suppression to this one import.
@@ -111,7 +112,18 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
-from ..initialization import initial_mixing
+from ..initialization import (
+    checkpoint_state,
+    initial_beta,
+    initial_mixing,
+    initial_mu,
+    load_init_state,
+    prepare_checkpoint_dir,
+    restart_checkpoint_dir,
+    validate_fix_init,
+    warm_start_params,
+    write_checkpoint,
+)
 from ..metrics import mir as mir_metric
 from ..metrics import model_probability_from_loglik, pairwise_mi
 from ..numpy_impl.utils import identify_shared_components
@@ -711,6 +723,10 @@ class AMICAMLXNG:
         reference always does (it ignores ``scalestep``). Validated only when
         ``doscaling`` is on (an integer >= 1, or the constructor raises
         ``ValueError``); with ``doscaling`` off it is inert, never read.
+
+    ``fix_init`` (False) starts from the reference's deterministic
+    initialization instead of a random draw (issue #312), with AMICATorchNG's
+    semantics: see its docstring.
     """
 
     def __init__(
@@ -770,6 +786,7 @@ class AMICAMLXNG:
         n_restarts: int = restarts.DEFAULT_N_RESTARTS,
         restart_seeds: Optional[Sequence[int]] = None,
         keep_best: bool = True,
+        fix_init: bool = False,
     ):
         self.n_channels = n_channels
         # The input channel count, kept apart from n_channels, which
@@ -968,6 +985,14 @@ class AMICAMLXNG:
         self._restart_seeds = restarts.resolve_seeds(n_restarts, restart_seeds, seed)
         self.n_restarts = int(n_restarts)
         self.restart_seeds = None if restart_seeds is None else list(restart_seeds)
+        # The reference's deterministic start (issue #312, pamica.initialization).
+        self.fix_init = bool(fix_init)
+        validate_fix_init(
+            self.fix_init,
+            n_models=n_models,
+            n_restarts=self.n_restarts,
+            owner="AMICAMLXNG",
+        )
         # Per-restart records, set by fit(): index-aligned lists of the seed each
         # restart ran from, the log-likelihood it returned (NaN for a degenerate
         # restart) and why it stopped. A degenerate restart is excluded from
@@ -1201,18 +1226,15 @@ class AMICAMLXNG:
         # before the float32 cast; comp_list maps each (source, model) to its
         # component, a row of A (issue #334). Identical RNG draw order to
         # AMICATorchNG.
-        A_np = initial_mixing(rng, n, m)
+        A_np = initial_mixing(rng, n, m, fix_init=self.fix_init)
         comp_list_np = np.zeros((n, m), dtype=np.int64)
         for h in range(m):
             comp_list_np[:, h] = np.arange(h * n, (h + 1) * n)
 
-        mu_np = np.zeros((nmix, ncomp))
-        for k in range(ncomp):
-            mu_np[:, k] = np.linspace(-1, 1, nmix)
-            mu_np[:, k] += 0.05 * (1 - 2 * rng.rand(nmix))
+        mu_np = initial_mu(rng, nmix, ncomp, fix_init=self.fix_init)
 
         alpha_np = np.ones((nmix, ncomp)) / nmix
-        beta_np = np.ones((nmix, ncomp)) + 0.1 * (0.5 - rng.rand(nmix, ncomp))
+        beta_np = initial_beta(rng, nmix, ncomp, fix_init=self.fix_init)
         rho_np = self.rho0 * np.ones((nmix, ncomp))
 
         self.A = mx.array(A_np.astype(np.float32))
@@ -1246,6 +1268,35 @@ class AMICAMLXNG:
         self.rholrate_cap = self.rholrate0
         self.n_newton_fallbacks = 0
         self.iteration = 0
+        self._refresh_lgamma_table()
+        self._update_unmixing_matrices()
+
+    def _apply_init_state(self, state: dict) -> None:
+        """Replace the initial parameters with ``state``'s (issue #312), as
+        ``AMICATorchNG._apply_init_state`` does, cast to float32; then rebuild
+        the arrays this backend derives from them."""
+        assert self._sphere_np is not None
+        try:
+            params = warm_start_params(
+                state,
+                n=self.n_channels,
+                n_models=self.n_models,
+                n_mix=self.n_mix,
+                n_comps=self.n_comps,
+                pdftype=self.pdftype,
+                sphere=self._sphere_np,
+                owner="AMICAMLXNG",
+            )
+        except ValueError:
+            # The instance holds an untrained start by now, so it must not keep
+            # the healthy stop reason of an earlier fit.
+            self.stop_reason = restarts.ERROR_STOP_REASON
+            raise
+        for name, value in params.items():
+            dtype = self._INT_PARAM_DTYPES.get(name, np.float32)
+            setattr(self, name, mx.array(value.astype(dtype)))
+        used = np.isin(np.arange(self.n_comps), params["comp_list"])
+        self._comp_used_arr = mx.array(used)
         self._refresh_lgamma_table()
         self._update_unmixing_matrices()
 
@@ -2658,6 +2709,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[Union[dict, str, Path]] = None,
+        checkpoint_dir: Optional[Union[str, Path]] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Fit the model, running ``n_restarts`` fits and keeping the best.
 
@@ -2680,14 +2734,36 @@ class AMICAMLXNG:
 
         ``mir_step``, as :meth:`_fit_once`, is passed through to every
         restart unchanged.
+
+        ``init_state``, ``checkpoint_dir`` and ``writestep`` (issue #312) are
+        ``AMICATorchNG.fit``'s: a warm start from an earlier fit's parameters,
+        and a checkpoint every ``writestep`` iterations. Checkpoints here are
+        ``checkpoint_iter_NNNNNN.npz`` files, which :meth:`load`, ``AMICA.load``
+        and ``init_state`` all read.
         """
         seeds = self._restart_seeds
+        start = (
+            None
+            if init_state is None
+            else load_init_state(init_state, n_restarts=len(seeds), owner="AMICAMLXNG")
+        )
+        directory = prepare_checkpoint_dir(
+            checkpoint_dir, writestep, owner="AMICAMLXNG"
+        )
         if len(seeds) == 1:
             # Single-restart path: seeds[0] IS self.seed unless the caller
             # passed an explicit one-element restart_seeds, so nothing here
             # perturbs the pre-#198 fit.
             self.seed = seeds[0]
-            self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+            self._fit_once(
+                X,
+                max_iter=max_iter,
+                verbose=verbose,
+                mir_step=mir_step,
+                init_state=start,
+                checkpoint_dir=directory,
+                writestep=writestep,
+            )
             self.restart_seeds_ = list(seeds)
             self.restart_lls_ = [
                 float("nan") if self.final_ll_ is None else float(self.final_ll_)
@@ -2702,7 +2778,14 @@ class AMICAMLXNG:
         for index, seed in enumerate(seeds):
             self.seed = seed
             try:
-                self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+                self._fit_once(
+                    X,
+                    max_iter=max_iter,
+                    verbose=verbose,
+                    mir_step=mir_step,
+                    checkpoint_dir=restart_checkpoint_dir(directory, index),
+                    writestep=writestep,
+                )
             except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # An ill-conditioned A makes _update_unmixing_matrices raise
                 # (the issue #274 condition-number guard, which replaced MLX's
@@ -2757,6 +2840,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[dict] = None,
+        checkpoint_dir: Optional[Path] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Run one fit (one initialization, one EM loop) -- what :meth:`fit`
         calls once per restart. ``X`` is ``(n_channels, n_samples)``.
@@ -2822,6 +2908,9 @@ class AMICAMLXNG:
         whose ``ValueError`` is caught and logged here rather than propagated
         (issue #283; issue #300 chose to keep that upfront-vs-downstream
         split).
+
+        ``init_state`` and ``checkpoint_dir`` arrive already read and checked by
+        :meth:`fit`: the state dict, and the directory this restart writes to.
         """
         if X.ndim != 2:
             raise ValueError(f"X must be 2D (n_channels, n_samples), got {X.shape}")
@@ -2861,6 +2950,8 @@ class AMICAMLXNG:
         X_t = self._preprocess(X)
         n_total = X_t.shape[1]
         self._initialize_parameters()
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.ll_history = []
         self.nd_history = []
         self._component_nd = []
@@ -3297,6 +3388,16 @@ class AMICAMLXNG:
             ):
                 self._identify_shared_comps()
                 self._update_unmixing_matrices()
+
+            # Periodic checkpoint (issue #312), where the reference writes its
+            # own: after the update and before rejection (amica15.f90:1122-1140).
+            if checkpoint_dir is not None and schedule.every(it, writestep):
+                write_checkpoint(
+                    checkpoint_dir,
+                    it,
+                    ".npz",
+                    lambda f: self._savez(f, checkpoint_state(self.state_dict())),
+                )
 
             # MIR waypoint (issue #137), following AMICATorchNG's idiom.
             # Computed from the CURRENT W/sphere (just rebuilt above by
@@ -4364,6 +4465,8 @@ class AMICAMLXNG:
             # falls back to the constructor default (True) -- no
             # format_version bump needed (same precedent as torch's #207).
             "keep_best": self.keep_best,
+            # Additive (issue #312): a payload without it was drawn at random.
+            "fix_init": self.fix_init,
         }
         params = {name: np.array(getattr(self, name)) for name in self._PARAM_ARRAYS}
         extra = {
@@ -4669,9 +4772,14 @@ class AMICAMLXNG:
         refusal guards as :meth:`state_dict` (unfitted, degenerate, or
         non-finite parameters).
         """
-        state = self.state_dict()
+        self._savez(filepath, self.state_dict())
+
+    @staticmethod
+    def _savez(file: Union[str, IO[bytes]], state: dict) -> None:
+        """Write a :meth:`state_dict` to a path or an open binary file, for
+        :meth:`save` and the periodic checkpoints."""
         np.savez_compressed(
-            filepath,
+            file,
             format_version=state["format_version"],
             config=json.dumps(state["config"]),
             extra=json.dumps(state["extra"]),
