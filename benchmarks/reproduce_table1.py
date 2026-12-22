@@ -111,6 +111,11 @@ BUNDLED_SEED_START = 301
 EXTERNAL_SEED_START = 201
 MULTIMODEL_SEED_START = 1
 
+# The multi-model ensemble's invsigmin, on both sides (issue #360). The bundled
+# input.param has 0.000000, runamica15.m's %f rendering; AMICANative writes
+# this value as 1.000000e-08, which the binary reads exactly.
+MULTIMODEL_INVSIGMIN = 1e-8
+
 
 # The reference's settings for every Table 1 run: the values of the bundled
 # pamica/sample_data/input.param, which AMICANative's defaults mirrored when
@@ -139,7 +144,8 @@ REFERENCE_SETTINGS: dict[str, Any] = {
 
 def single_model_reference_kwargs(max_iter: int) -> dict[str, Any]:
     """``AMICANative`` settings of the single-model sweep: Newton and the
-    reference's early stops off, so both sides run the full budget."""
+    reference's early stops off, so both sides run the full budget. The caller
+    adds the run's ``seed``."""
     return {
         **REFERENCE_SETTINGS,
         "num_models": 1,
@@ -152,12 +158,14 @@ def single_model_reference_kwargs(max_iter: int) -> dict[str, Any]:
 
 
 def multimodel_reference_kwargs(max_iter: int) -> dict[str, Any]:
-    """``AMICANative`` settings of the multi-model ensemble (the #27 protocol)."""
+    """``AMICANative`` settings of the multi-model ensemble (the #27 protocol,
+    with pamica's ``invsigmin``). The caller adds the run's ``seed``."""
     return {
         **REFERENCE_SETTINGS,
         "num_models": 2,
         "num_mix_comps": 3,
         "max_iter": max_iter,
+        "invsigmin": MULTIMODEL_INVSIGMIN,
     }
 
 
@@ -389,6 +397,7 @@ def run_single_model_sweep(
                 threads=threads,
                 max_threads=threads,
                 timeout=3600,
+                seed=seed,
                 **single_model_reference_kwargs(max_iter),
             )
             eng.fit(data)
@@ -505,6 +514,8 @@ def run_single_model_sweep(
 # between distributions of Hungarian correlation and Amari distance, plus a
 # run-level permutation test and a log-likelihood KS test. Newton stays on
 # (the multi-model default), matching .context/issue-27/multimodel_ensemble.py.
+# Run i of each side takes the same seed number; the two random generators
+# differ, so the starts are still independent.
 # ---------------------------------------------------------------------------
 
 
@@ -523,13 +534,15 @@ def run_multimodel_ensemble(
     G_ll: list[float] = []
 
     for i in range(n_runs):
-        print(f"[multimodel] Fortran {i + 1}/{n_runs}...", flush=True)
+        seed = MULTIMODEL_SEED_START + i
+        print(f"[multimodel] Fortran {i + 1}/{n_runs} (seed {seed})...", flush=True)
         try:
             eng = AMICANative(
                 binary=binary,
                 threads=threads,
                 max_threads=threads,
                 timeout=1800,
+                seed=seed,
                 **multimodel_reference_kwargs(max_iter),
             )
             eng.fit(data)
@@ -541,7 +554,8 @@ def run_multimodel_ensemble(
         F_ll.append(float(eng.output_.LL[-1]))
 
     for i in range(n_runs):
-        print(f"[multimodel] pamica {i + 1}/{n_runs}...", flush=True)
+        seed = MULTIMODEL_SEED_START + i
+        print(f"[multimodel] pamica {i + 1}/{n_runs} (seed {seed})...", flush=True)
         model = AMICA(n_models=2, n_mix=3, device=device, verbose=False)
         model.fit(
             data,
@@ -550,7 +564,7 @@ def run_multimodel_ensemble(
             # not follow a change of the wrapper's default.
             lrate=0.05,
             do_newton=True,
-            seed=MULTIMODEL_SEED_START + i,
+            seed=seed,
             block_size=512,
             minlrate=1e-8,
             lratefact=0.5,
@@ -563,7 +577,7 @@ def run_multimodel_ensemble(
             maxrho=2.0,
             rholrate=0.05,
             rholratefact=0.5,
-            invsigmin=1e-8,
+            invsigmin=MULTIMODEL_INVSIGMIN,
             invsigmax=100.0,
             doscaling=True,
             scalestep=1,
@@ -715,7 +729,7 @@ def check_sufficient_statistics(data: np.ndarray) -> dict[str, float]:
         and ng.rho is not None
         and ng.gm is not None
     )
-    npm = AMICA_NumPy(num_models=1, num_mix=3, do_newton=False)
+    npm = AMICA_NumPy(num_models=1, num_mix=3, do_newton=False, seed=42)
     npm.data_dim = nw
     npm.num_comps = nw
     npm.num_models = 1
