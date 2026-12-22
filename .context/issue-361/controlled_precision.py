@@ -14,8 +14,9 @@ only fits that differ in one variable are compared:
 
 ``matched`` fits have every stopping rule off and return their last iterate, so
 all arms run the same number of iterations. ``default`` fits keep pamica's
-default stops, which records when each arm would have stopped by itself; the
-``tol0`` arms repeat them with ``float32_ll_tol=0``, the rule before issue #362.
+default stops, which records when each arm would have stopped by itself (every
+seed on the full sample, one seed at the other k); the ``tol0`` arms repeat them
+with ``float32_ll_tol=0``, the rule before issue #362.
 
 Data: the bundled sample EEG (32 channels, 30504 frames). k = frames /
 channels**2 is swept over channel subsets spread over the scalp (all frames)
@@ -81,7 +82,7 @@ def tasks(group: str) -> list[dict]:
                     out.append(dict(base, mode="matched", max_iter=BUDGET))
                     if seed == SEEDS[0] and arm != "fortran-own":
                         out.append(dict(base, mode="matched", max_iter=LONG_BUDGET))
-                if arm != "fortran-own":
+                if arm != "fortran-own" and ((nc, n) == FULL or seed == SEEDS[0]):
                     out.append(dict(base, mode="default", max_iter=BUDGET))
                 if (nc, n) == FULL and arm != "fortran-own":
                     newton = dict(base, newton=True, max_iter=BUDGET)
@@ -397,8 +398,8 @@ def collect(args: argparse.Namespace) -> int:
                 if other is not None:
                     contrasts["start"].append(contrast(r, other, W, H))
     raw = HERE / "raw"
-    for r in rows:  # the settings are the same for every fit but the task's own
-        r["wall_s"] = round(r["wall_s"], 1)
+    for r in rows:  # workers shared a busy host, so their wall times mean nothing
+        del r["wall_s"]
     (raw / "controlled_fits.json").write_text(json.dumps(rows, indent=1) + "\n")
     (raw / "controlled_contrasts.json").write_text(
         json.dumps(contrasts, indent=1) + "\n"
