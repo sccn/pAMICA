@@ -8,9 +8,12 @@ the server is the offline case.
 
 import hashlib
 import http.server
+import io
 import logging
 import os
 import threading
+import urllib.response
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -115,13 +118,28 @@ def test_resolver_latest_tag_reads_the_redirect(github):
     assert resolver.resolve_latest_tag() == "v0.4.0"
 
 
-@pytest.mark.parametrize("latest", [None, "..", "nested/tag"])
-def test_resolver_latest_tag_rejects_a_page_without_a_usable_tag(github, latest):
+def test_resolver_latest_tag_rejects_the_release_list(github):
+    """A repository without a release redirects to its (existing) list page."""
     github.publish("v0.4.0", b"x")
-    github.latest = latest
-    # "no release" leads to the list page; the others are unusable as a tag.
-    with pytest.raises(OSError):
+    github.latest = None
+    with pytest.raises(OSError, match="names no release tag"):
         resolver.resolve_latest_tag()
+
+
+@pytest.mark.parametrize("tag", ["", "..", "nested/tag", "../v0.4.0", ".hidden"])
+def test_resolver_latest_tag_rejects_an_unusable_tag(tag):
+    """The tag names a cache directory, so it must be one plain path segment.
+
+    The response is a successful one that ended at ``url``; over a server these
+    pages would be a 404, which raises before the tag is looked at.
+    """
+    url = f"https://github.com/sccn/pAMICA/releases/tag/{tag}"
+
+    def opener(request, timeout):
+        return urllib.response.addinfourl(io.BytesIO(), Message(), url, 200)
+
+    with pytest.raises(OSError, match="names no release tag"):
+        resolver.resolve_latest_tag(opener)
 
 
 def test_resolver_latest_tag_lookup_times_out():
@@ -202,6 +220,27 @@ def test_resolver_offline_with_an_empty_cache_raises(github):
     github.stop()
     with pytest.raises(RuntimeError, match="PAMICA_NATIVE_BINARY"):
         resolver.resolve()
+
+
+def test_resolver_falls_back_when_the_cache_cannot_be_written(github, cache, caplog):
+    """Intentional: a read-only cache keeps serving the release it holds."""
+    cached = _put(cache, "v0.4.0")
+    # A file where the tag directory goes fails the write on every platform;
+    # permission bits do not (Windows, or running as root).
+    (cache / "v0.5.0").write_bytes(b"")
+    github.publish("v0.5.0", b"new release")
+    assert resolver.resolve() == cached
+    (message,) = _warnings(caplog)
+    assert "download the latest release v0.5.0" in message
+    assert str(cache / "v0.5.0") in message.partition(";")[0]  # the actual error
+
+
+def test_resolver_empty_unwritable_cache_error_mentions_the_cache(github, cache):
+    cache.write_bytes(b"")
+    github.publish("v0.4.0", b"x")
+    with pytest.raises(RuntimeError, match="writable") as excinfo:
+        resolver.resolve()
+    assert "PAMICA_NATIVE_CACHE" in str(excinfo.value)
 
 
 def test_resolver_falls_back_when_the_release_has_no_binary_yet(github, cache, caplog):

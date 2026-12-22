@@ -32,11 +32,11 @@ run `python -m pamica.native` once while connected, since an offline run uses th
 The default `version="latest"` was cached under `latest/` and served from there indefinitely,
 so a host could keep running an old reference binary without any sign of it (issue #331).
 The resolver now looks up the newest release on each run and caches its binary under the release tag, for example `~/.cache/pamica/bin/v0.4.0/`.
-If the lookup (5-second timeout) or the download fails, it uses the newest cached release and logs a warning with its tag and path.
+If the lookup (5-second timeout) or the download fails, or the cache directory cannot be written, it uses the newest cached release and logs a warning with its tag and path.
 A pinned `version`, such as `"v0.3.3"`, still needs no network once cached, and `download=False` never uses the network.
 The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pamica.native.resolver` logger, so a parity report can name its reference.
 To keep a comparison on one binary across releases, pin `version`.
-A `latest/` directory left by an earlier version is used only when no tagged binary is cached and the network is unavailable, and can be deleted.
+A `latest/` directory left by an earlier version is used only when no tagged binary is cached and either that fallback or `download=False` applies, and can be deleted.
 
 ### Documentation
 

@@ -42,8 +42,11 @@ _TAG_ALIAS = {"windows-arm64": "windows-x64"}
 _LATEST = "latest"
 _LATEST_TIMEOUT = 5.0  # seconds, for the latest-release lookup
 
-# What a failed lookup or download raises: OSError covers URLError, HTTPError
-# and timeouts; HTTPException covers a malformed or truncated response.
+# What makes "latest" fall back to a cached release. OSError covers URLError,
+# HTTPError and timeouts; HTTPException covers a malformed or truncated response.
+# OSError also covers a cache that cannot be written, on purpose: a shared
+# read-only cache or a full disk keeps working on the release it already holds,
+# with a warning that names the error, when a newer one is published.
 _FETCH_ERRORS = (OSError, http.client.HTTPException)
 
 
@@ -193,7 +196,8 @@ def _fetch(release: str, asset: str, sha_asset: str, cached: Path) -> None:
 
 def _resolve_latest(cache: Path, asset: str, sha_asset: str) -> tuple[str, Path]:
     """``(tag, path)`` of the newest release's binary, downloaded if needed, or
-    of the newest cached one, with a warning, when GitHub cannot provide it.
+    of the newest cached one, with a warning, when GitHub cannot provide it or
+    the cache cannot store it (see ``_FETCH_ERRORS``).
 
     A checksum mismatch still raises: it is a bad download, not an outage.
     """
@@ -210,7 +214,9 @@ def _resolve_latest(cache: Path, asset: str, sha_asset: str) -> tuple[str, Path]
         if newest is None:
             raise RuntimeError(
                 f"Could not {attempted} ({exc}), and no native binary {asset} is "
-                f"cached under {cache}. Connect to the network, or set {_ENV_BINARY}."
+                f"cached under {cache}. Check the network connection and that the "
+                f"cache directory is writable ({_ENV_CACHE} moves it), or set "
+                f"{_ENV_BINARY}."
             ) from exc
         logger.warning(
             "Could not %s (%s); using the newest cached native AMICA binary, %s, "
@@ -240,8 +246,9 @@ def resolve(version: str = _LATEST, *, download: bool = True) -> Path:
 
     A tag such as ``"v0.4.0"`` needs the network only until it is cached.
     ``"latest"`` looks up the newest release on every call and uses that tag. If
-    the lookup or the download fails, it warns and returns the newest cached
-    release; with ``download=False`` it returns that release directly.
+    the lookup or the download fails, or the cache cannot be written, it warns
+    and returns the newest cached release; with ``download=False`` it returns
+    that release directly.
     """
     if override := os.environ.get(_ENV_BINARY):
         # resolve() so a relative override still runs under the engine's tempdir cwd.
