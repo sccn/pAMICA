@@ -129,12 +129,19 @@ With the PyTorch backend, `AMICA(device=...)` accepts `"cuda"`, `"cpu"`, `"mps"`
 
 - **float64**: the default; required for Fortran-parity runs. CUDA float64
   agrees with the CPU log-likelihood to ~5 significant digits.
-- **float32**: required on the Apple GPUs (MPS/MLX have no float64) and
-  ~7-significant-digit, not float64-parity. It is not a general speedup: CUDA is
+- **float32**: required on the Apple GPUs (MPS/MLX have no float64);
+  it computes with about 7 significant digits, so it is float32-consistent rather than float64-parity. It is not a general speedup: CUDA is
   overhead-bound so float32 is about as fast as float64, while on CPU float32 is
   modestly faster and scales better across cores. The Apple-GPU speed win comes
   from the MLX backend (see below), not float32 itself. Use it for exploratory or
   large-scale runs where exact reference parity is not required.
+
+From the same start and for the same number of iterations, the two precisions reach the same solution.
+On the bundled sample, with Newton off, 8 to 32 channels, 2000 matched iterations and three seeds,
+PyTorch float32 and MLX end within 1.2e-5 of the float64 log-likelihood, and every component matches at a correlation of 0.997 or higher.
+With Newton on, at 32 channels, the largest log-likelihood gap is 1.5e-5 and the lowest component correlation 0.9949.
+That is far closer than two float64 fits from different seeds come to each other
+([the controlled contrasts](validation.md#precision-and-implementation-measured-separately)).
 
 A float32 log-likelihood resolves steps of about 2.4e-7 at the usual values near -3.4,
 and late in a long fit the gains per iteration are smaller than that.
@@ -148,26 +155,18 @@ to stop it once the likelihood is flat to float32 precision, pass a larger `min_
 
 ## Performance on real EEG
 
-Measured on real 70-channel EEG (see the project benchmarks and
-`.context/issue-77/`) at `block_size=512`:
-
-- On **Apple Silicon**, the **MLX backend is the GPU win** (~15-25 ms/iteration,
-  roughly flat from 16 to 70 channels), several times faster than torch-CPU and
-  faster than an RTX 4090 at EEG scale. **PyTorch-MPS does not win at this block
-  size** (162-255 ms/iteration, at or worse than CPU). A block-size sweep (issue
-  #216, bundled sample) found PyTorch-MPS far more block-size-sensitive than CPU
-  or MLX: it falls from 431 to 30.5 ms/iteration between `block_size=512` and the
-  current 8192 default, still behind CPU's 21.7 ms/iteration there, and down to
-  13.5 ms/iteration at a further-tuned single-block size that puts the whole
-  30504-frame sample in one block -- memory-limited rather than a free win, since
-  peak block memory scales with `block_size`, which is why 8192 stays the shipped
-  default -- below the CPU's 15.8 ms there. MLX stays fastest throughout, so it
-  remains the recommendation over `device="mps"` on Apple hardware. See
-  [Block-size sensitivity](validation.md#block-size-sensitivity) for the full sweep.
-- On **NVIDIA**, CUDA float64 is the bit-safe path (~4.5x over a 16-thread CPU,
-  warmed); float32 is about as fast, since CUDA is overhead-bound at EEG scale.
-- On **CPU**, intra-op threads are workload-limited; around 4 threads was the
-  sweet spot in the measured laptop sweep, with 8+ regressing.
+- On **Apple Silicon**, the **MLX backend is the fastest path**.
+  On the bundled sample at the default `block_size=8192` it takes 5 to 14 ms/iteration from 8 to 32 channels,
+  against 14 to 22 ms for PyTorch float32 on the CPU and 16 to 28 ms for float64.
+  **PyTorch-MPS** runs at two speeds there, 20 to 25 or 28 to 41 ms at 32 channels, and is slower than the CPU most of the time;
+  at `block_size=512` it took 136 to 308 ms, against 140 to 157 ms on the CPU,
+  so prefer MLX over `device="mps"`.
+  See [the bundled-sample timings](validation.md#bundled-sample-every-apple-silicon-backend) and [Block-size sensitivity](validation.md#block-size-sensitivity).
+- On **NVIDIA**, CUDA float64 is the bit-safe path (~4.5x over a 16-thread CPU, warmed).
+  On the 70-channel recording at `block_size=512` it took 38.6 ms/iteration on an RTX 4090 and float32 36 ms, since CUDA is overhead-bound at EEG scale
+  (commit b923b8a, 2026-07-08; not re-measured since, because that host and recording were not available).
+- On **CPU**, a larger `block_size` is the main lever, and threads help up to a point:
+  around 4 threads was the sweet spot in the laptop sweep at `block_size=512`, with 8+ regressing.
 
 With the same settings and the same start, the backends' log-likelihoods after 25 iterations of the throughput sweep agree to 1e-5 at 32 and 48 channels;
 at 70 channels on its 30000 frames ($k\approx6$) they differ by up to 1e-3, about the effect of perturbing one sample by 1e-9 µV

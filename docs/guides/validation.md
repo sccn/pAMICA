@@ -21,10 +21,12 @@ Throughout, IC abbreviates independent component and LL log-likelihood.
 | Source-density score and log-density (non-GG families) | vs the literal `amica15.f90` expressions | bit-exact ($<10^{-12}$) |
 | Per-block sufficient statistics and one M-step | vs Fortran | bit-exact ($\sim\!10^{-15}$) |
 | Single-model solution (`do_newton=0`, $k\approx153$) | log-likelihood, component correlation vs Fortran | both at LL $-3.6993$ (gap of the means $6\times10^{-6}$); correlation 0.9996 (Fortran vs Fortran 0.998) |
-| Single-model solution (`do_newton=0`, bundled, $k\approx30$) | Amari distance vs Fortran | 0.011 over the protocol's 5 run pairs, one of whose reference runs ended in another basin; 0.004 over 50 pairs (Fortran vs Fortran 0.005) |
+| Single-model solution (`do_newton=0`, bundled, $k\approx30$) | Amari distance vs Fortran | 0.004 over the protocol's 5 seeded run pairs and over 50 pairs (Fortran vs Fortran 0.006 and 0.005); 0.011 in the clock-seeded runs the paper quotes, one of which ended in another basin ([details](#the-bundled-sample)) |
 | Every backend against the reference (harness defaults, bundled) | `validate_implementations.py --backend all`: PyTorch, NumPy and MLX each vs Fortran | from independent starts: LL within 2.8e-4 (the reference's own seed-to-seed standard deviation is 2.6e-4), correlation 0.9991, Amari distance 0.004, for all three; from a shared start: LL within 1.6e-6, correlation 0.99999993 ([per-backend rows](#parity-rows-per-backend)) |
 | Multi-model solution | distributional similarity over 20-run ensembles | between-implementation correlation within 0.006 of Fortran's own run-to-run agreement (one-sided permutation $p = 0.88$; Amari distance $p = 0.051$); final log-likelihood $-3.3541$ against $-3.3543$ (KS $p = 0.83$) |
-| Device and precision invariance | same independent components across CPU/CUDA/MPS/MLX, float32/float64, Linux/macOS | identical (1.000) across all eight torch/MLX combinations |
+| Device invariance | same independent components across CPU/CUDA/MPS/MLX, float32/float64, Linux/macOS | mean correlation 1.000 across all eight torch/MLX combinations (70 channels, measured before epic #324) |
+| Precision alone | float32 vs float64 from the same start, Newton off, 2000 matched iterations, $k$ from 10 to 477 | log-likelihood within 1.2e-5, lowest matched component 0.997 (PyTorch on the CPU and MLX, three seeds); with Newton on, at $k\approx30$, within 1.5e-5 and 0.9949 ([details](#precision-and-implementation-measured-separately)) |
+| Implementation alone | Fortran vs PyTorch, both float64, from a shared start, Newton off, 2000 matched iterations, $k$ from 10 to 477 | log-likelihood within 1.5e-5, lowest matched component 0.99998 (three seeds); with Newton on, at $k\approx30$, within 2.6e-6 and 0.99983 ([details](#precision-and-implementation-measured-separately)) |
 | Cross-backend log-likelihood | same settings and start, 25 iterations, every backend | agree to 1e-5 at 32 and 48 channels; at 70 channels ($k\approx6$) within 1.1e-3, the size of a round-off perturbation's effect ([details](#cross-backend-log-likelihood-agreement-single-model)) |
 | EEGLAB output | `write_amica_output` round-trip through `loadmodout15` | single-model bytes are an exact serialization; loads with correct layout |
 | Degenerate fits | non-finite log-likelihood, update direction or parameters | refused, never returned as NaN sources |
@@ -194,10 +196,11 @@ distance:
 - Hungarian-matched component correlation 0.9996 ($k\approx153$; sd 0.0005, lowest single component 0.960),
   against the reference's own agreement over the same five runs of 0.998 (lowest component 0.917), clearing the >0.95 gate;
   Amari distance 0.0013 (Fortran against Fortran 0.0025).
-- Amari distance on the bundled sample: 0.011 over the protocol's five run pairs, 0.004 over 50 pairs (next subsection).
+- Amari distance on the bundled sample: 0.004 over the protocol's five seeded run pairs and over 50 pairs (next subsection).
 
 Per seed on the external recording (re-measured on 2026-09-23 with the code of epic #324; `benchmarks/reproduce_table1.py --tier external` on the RTX 4090 host,
-pamica on CUDA in float64, the pinned v0.3.3 reference at 16 threads, clock-seeded; `.context/issue-351/raw/table1_external/`):
+pamica on CUDA in float64, the pinned v0.3.3 reference at 16 threads; `.context/issue-351/raw/table1_external/`).
+The reference runs of this measurement drew clock-based seeds; since issue #360 the tier seeds them, and a rerun needs an RTX 4090 for several hours:
 
 | seed | mean matched correlation | min matched correlation | Amari distance |
 |---:|---:|---:|---:|
@@ -212,22 +215,29 @@ Before epic #324's changes to the fit, the same protocol gave a log-likelihood g
 ### The bundled sample
 
 On the bundled 32-channel sample ($k\approx30$) the reproduction tier fits five pamica seeds (301-305) and five reference runs, one pair per seed,
-Newton off, 2000 iterations (re-measured on 2026-09-23 with the code of epic #324; `.context/issue-351/raw/table1_bundled/`):
+Newton off, 2000 iterations.
+Since issue #360 the tier passes each seed number to the reference too, so its runs are reproducible
+(`.context/issue-361/raw/table1_seeded_single.json`, the pinned v0.3.3 reference on one thread):
 
 | seed | reference final LL | pamica final LL | mean matched correlation | min matched correlation | Amari distance |
 |---:|---:|---:|---:|---:|---:|
-| 301 | -3.3995 | -3.3997 | 0.9995 | 0.9960 | 0.0031 |
-| 302 | -3.3996 | -3.3996 | 0.9993 | 0.9952 | 0.0037 |
-| 303 | -3.4006 | -3.3997 | 0.9267 | 0.4528 | 0.0380 |
-| 304 | -3.3995 | -3.3995 | 0.9997 | 0.9981 | 0.0029 |
-| 305 | -3.3996 | -3.3994 | 0.9982 | 0.9893 | 0.0069 |
+| 301 | -3.3996 | -3.3997 | 0.9997 | 0.9979 | 0.0027 |
+| 302 | -3.3998 | -3.3996 | 0.9993 | 0.9964 | 0.0042 |
+| 303 | -3.3994 | -3.3997 | 0.9983 | 0.9887 | 0.0063 |
+| 304 | -3.3995 | -3.3995 | 0.9994 | 0.9938 | 0.0032 |
+| 305 | -3.3995 | -3.3994 | 0.9996 | 0.9979 | 0.0032 |
 
-The five pairs average a correlation of 0.985 and an Amari distance of 0.011;
-the ten pairs among the five reference runs average 0.971 and 0.019.
-The reference run of seed 303 ended in a lower-likelihood basin (-3.4006, against -3.3995 to -3.3996 for the other four), and that pair dominates the five-pair means.
-The tier does not seed its reference runs (`AMICANative` draws a clock-based seed per run), so a rerun draws new starts, and an event like this one may or may not recur.
-With the unmixing matrices kept (`.context/issue-351/bundled_single_basins.py`),
-ten seeded reference runs (seeds 1-10, final LL -3.39984 to -3.39945) against the same five pamica fits give, over all 50 pairs,
+The two random generators differ, so a pair with one seed number still has two independent starts.
+The five pairs average a correlation of 0.9992 and an Amari distance of 0.0039;
+the ten pairs among the five reference runs average 0.9987 and 0.0058,
+and all 25 pairs of a reference run with a pamica fit average 0.9991 and 0.0044 (largest 0.0069).
+
+The paper quotes the measurement made before the reference was seeded (2026-09-23, `.context/issue-351/raw/table1_bundled/`):
+an Amari distance of 0.011 and a correlation of 0.985 over the five pairs, and 0.019 and 0.971 among the reference runs.
+One of those clock-seeded reference runs, paired with seed 303, ended in a lower-likelihood basin (-3.4006, against -3.3995 to -3.3996 for the other four),
+and its pair (correlation 0.927, Amari distance 0.038) dominates those means.
+The five seeded runs above and ten more seeded runs all ended between -3.39984 and -3.39936, so that basin appeared in one of 20 reference runs.
+The ten (seeds 1-10, `.context/issue-351/bundled_single_basins.py`) against the same five pamica fits give, over all 50 pairs,
 a mean Amari distance of 0.0044 (largest 0.0083) and a mean correlation of 0.9988;
 the reference against itself, over 45 pairs, 0.0054 (largest 0.0101) and 0.9985; pamica against itself, over 10 pairs, 0.0039 and 0.9991.
 Before epic #324 the five-pair figures were an Amari distance of ~0.006 (Fortran against Fortran ~0.005) and a correlation of ~0.998.
@@ -268,12 +278,13 @@ pamica's seeds 42, 13 and 7 reached 0.942, 0.994 and 0.996 against them, and the
 The seeded pair above (0.985) is a second measurement of the reference's own seed-to-seed spread, on one more pair of starts.
 See issue #145 and the optional init-robustness follow-up #198.
 
-A single-seed supplementary run gives the float32 side at this data size:
-the MLX backend (float32), with the same keywords and the same start as the CUDA seed-7 fit, stops on its learning-rate floor after 952 iterations,
-after about 120 likelihood decreases below float32 resolution, at log-likelihood -3.69809 (the float64 fit was at -3.69791 at that iteration).
-Its components match the float64 seed-7 fit at a mean correlation of 0.985 (minimum 0.907) and the reference's seed 1 at 0.983 (minimum 0.905);
-with seed 42, float32 and float64 differ on 10 of the 70 components (mean 0.955).
-At this budget the weak components' float32 basin varies the way a change of start does (`.context/issue-351/raw/newton_mlx/`).
+The float32 side at this data size has not been measured since issue #362.
+Before it, MLX float32 fits of this recording halved their learning rate on likelihood decreases smaller than float32 can resolve and ended before their budget,
+so their distance from the float64 fits mixed precision with a shorter run (`.context/issue-351/raw/newton_mlx/`).
+Float32 fits now ignore such decreases.
+On the bundled sample, with Newton on and matched iterations, float32 and float64 fits end within 1.5e-5 in log-likelihood,
+with a mean correlation of at least 0.9995 and a lowest component of 0.995
+([the controlled contrasts](#precision-and-implementation-measured-separately)).
 
 ### Source-density families are bit-exact
 
@@ -313,9 +324,11 @@ so a single-run partition comparison with Fortran cannot serve as the acceptance
 The comparison is between the distributions of solutions the two implementations sample.
 An ensemble of `N = 20` fits per implementation on the bundled sample EEG (`n_models = 2`, 3 mixture components, 100 iterations, matched schedule)
 gives the distributions of pairwise agreement below
-(`benchmarks/reproduce_table1.py --tier bundled`, re-measured on 2026-09-23 with the code of epic #324 against the pinned v0.3.3 native binary,
-whose runs here draw their own clock-based seeds; the 40 fits are saved in `.context/issue-351/raw/table1_bundled/bundled_multimodel_ensemble.npz`).
-The schedule matches except for one setting: the reference runs with `invsigmin` 0.0, the value EEGLAB's `runamica15.m` writes, and pamica with 1e-8.
+(`benchmarks/reproduce_table1.py --tier bundled`, measured on 2026-09-23 with the code of epic #324 against the pinned v0.3.3 native binary;
+the 40 fits are saved in `.context/issue-351/raw/table1_bundled/bundled_multimodel_ensemble.npz`).
+These are the ensembles the paper reports.
+Their reference runs drew clock-based seeds and used `invsigmin` 0.0, the value EEGLAB's `runamica15.m` writes, where pamica used 1e-8.
+The script now seeds the reference and gives both sides 1e-8 (issue #360), and [its repeat](#the-same-ensemble-with-a-seeded-reference) leads to the same conclusions.
 
 | Distribution (pairwise Hungarian-matched \|corr\|) | Mean | SD | Range |
 |---|---:|---:|---|
@@ -373,7 +386,25 @@ Before epic #324's changes to the fit, pamica's ensemble was the tighter one:
 refit with that code against the same reference fits, within-pamica 0.151 and between 0.160 ($p = 0.998$),
 and the original ensembles of this study measured 0.154 and 0.163 against the bundled `amica15mac` binary's 0.174 ($p > 0.999$).
 
-??? note "Per-run detail (all 40 runs, both metrics)"
+### The same ensemble with a seeded reference
+
+With the reference seeded 1-20 and `invsigmin` 1e-8 on both sides, the script's result is reproducible run for run
+(measured at commit 4d69a98 with `--threads 1`; `.context/issue-361/raw/table1_seeded_multi/`).
+The 20 pamica fits are bit-identical to those above, so only the reference's 20 runs differ:
+
+| Measure | Ensembles above | Seeded reference |
+|---|---:|---:|
+| Correlation: between; within-Fortran | 0.632; 0.626 | 0.638; 0.635 |
+| Correlation: difference (one-sided permutation $p$) | +0.006 (0.88) | +0.003 (0.68) |
+| Amari distance: between; within-Fortran | 0.172; 0.166 | 0.169; 0.163 |
+| Amari distance: difference (one-sided permutation $p$) | +0.005 (0.051) | +0.006 (0.053) |
+| Final log-likelihood: Fortran; pamica | -3.3543; -3.3541 | -3.3548; -3.3541 |
+| Final log-likelihood: Kolmogorov-Smirnov $p$ | 0.83 | 0.98 |
+
+The bootstrap 90% intervals of the two differences are -0.006 to 0.012 (correlation) and 0.002 to 0.010 (Amari distance).
+On the Amari distance pamica's ensemble again spreads slightly more than the reference's (0.176 against 0.163).
+
+??? note "Per-run detail of the first ensembles (all 40 runs, both metrics)"
 
     Table 1 in the paper and the group summaries above report distribution means;
     the table below gives each of the 40 runs' own mean agreement to its own group's other 19 runs (`within`) and to all 20 opposite-implementation runs (`between`), for both metrics.
@@ -426,9 +457,12 @@ and the original ensembles of this study measured 0.154 and 0.163 against the bu
 ## Cross-platform device and precision invariance
 
 The strongest reassurance that pamica is a single, well-defined implementation is that it recovers the *same*
-independent components no matter where or how it runs. Fitting the same real EEG (ds002718 sub-002, 147,000 frames, 70 channels, 2000 iterations)
-on every backend and Hungarian-matching the unmixing components across them
-(measured before epic #324's changes to the fit and not re-measured since; issue #351 re-measured the figures elsewhere on this page):
+independent components no matter where or how it runs.
+The matrix below fits the same real EEG (ds002718 sub-002, 147,000 frames, 70 channels, 2000 iterations)
+on every backend and Hungarian-matches the unmixing components across them.
+These fits need the external recording and an RTX 4090, so they keep their original figures:
+commit cd1a3d8 (2026-07-08, before epic #324's changes to the fit), on an Apple Silicon Mac and an RTX 4090 workstation.
+The [controlled contrasts](#precision-and-implementation-measured-separately) below repeat the precision question on the bundled sample with the current code.
 
 ![Cross-backend IC-equivalence matrix at 70 channels.](../assets/figures/cross-backend-equivalence-matrix.png){ width=680 }
 /// caption
@@ -436,8 +470,9 @@ Mean Hungarian-matched \|correlation\| of the recovered components between every
 The eight torch/MLX combinations, CPU, CUDA, MPS, and MLX, at both float32 and float64, on macOS-arm64 and Linux-x86_64, all agree at **1.000**.
 ///
 
-**Every torch/MLX backend is identical to every other at 1.000**: the same decomposition on any device, at any
-precision, on either operating system. This is the definitive "float32 == float64" and "GPU == CPU" result.
+**Every torch/MLX backend matches every other at 1.000**: the same decomposition on any device, at either
+precision, on either operating system.
+All eight fits started from the same seed and ran the full 2000 iterations, so this comparison was already controlled.
 The two native-Fortran builds (macOS-arm64 and Linux-x86_64) agree with each other at 0.972 and with the
 torch/MLX cluster at ~0.90. That residual is not a backend defect: Fortran does not even reach 1.000 against
 *itself* across platforms, because each native run is seeded from the clock and settles into a different (equally valid)
@@ -457,7 +492,9 @@ Whether backends recover the *same* components depends on how well-determined th
 
 $$k = \frac{\text{frames}}{\text{channels}^2}$$
 
-The two sweeps below were measured before epic #324's changes to the fit and have not been re-measured since.
+The two sweeps below use the external recording, and the second an RTX 4090, so they keep their original figures,
+measured before epic #324's changes to the fit: the channel sweep at commit cd1a3d8 (2026-07-08), the frame sweep at d278b39 (2026-07-10).
+Their native-Fortran runs drew clock-based starts, so each cross-implementation figure includes the effect of a different start.
 
 As `k` grows, cross-backend component equivalence rises toward 1.0;
 at the rule-of-thumb minimum (`k` around 20-30) only the strongest components are backend-reproducible,
@@ -506,21 +543,164 @@ the channel sweep reports only the hardest MLX-versus-native-Fortran pair, while
     it the backends settle into different (equally valid) local optima, above it
     they recover the same components. Where that knee sits depends on the data
     (signal-to-noise ratio, effective rank, source structure), so this is not a
-    universal value of `k`. The plateau is ~0.98 rather than 1.0 because of
-    intrinsic estimator spread and the float32 path, not a backend defect.
+    universal value of `k`. The plateau stays at ~0.98 because these fits do not
+    share a start and, at `k`=152, the float32 fit stopped at iteration 1735 of 2000.
+    The next section separates those effects from precision.
 
-### Why the plateau sits at ~0.98, not 1.0
+## Precision and implementation, measured separately
 
-At the largest data size (k=152) the residual below 1.0 splits cleanly by precision.
-The two double-precision implementations, an independent native Fortran binary and the PyTorch-CUDA backend, agree at 0.995:
+Two implementations, or two precisions, can only be compared when nothing else differs between the fits.
+The k = 152 figures this section replaces compared a float32 fit that had stopped at iteration 1735 with float64 fits of 2000 iterations,
+so they mixed precision with run length (issue #209).
+The contrasts below change one thing at a time, on the bundled sample with the current code
+(commit 4d69a98, Apple M4 Pro, macOS 27, PyTorch 2.12.1, MLX 0.32.0, the v0.3.3 native binary on one thread):
 
-| Pair (at k=152) | \|corr\| |
-|---|---:|
-| native-Fortran f64 vs PyTorch-CUDA f64 | 0.995 |
-| native-Fortran f64 vs PyTorch-CUDA f32 | 0.971 |
-| PyTorch-CUDA f64 vs PyTorch-CUDA f32 | 0.979 |
+- **Precision:** PyTorch float32 against PyTorch float64, both on the CPU, and MLX float32 on the Apple GPU against the same float64 fit.
+- **Implementation:** the Fortran reference against PyTorch, both float64,
+  once from pamica's own initial state ([a shared start](#shared-start-comparison)) and once from the reference's own draw.
 
-This is cross-*implementation* agreement, not just cross-device. The residual gap is dominated by the float32 path (rounding accumulated over 2000 iterations, plus an early stop when the natural-gradient learning rate hit its floor), which is a convergence/precision effect rather than a backend defect.
+Every fit uses the default settings with `block_size=8192` and Newton off unless a row says otherwise, for seeds 42, 7 and 13.
+A seed gives the array backends the same start, rounded to float32 where the fit is float32.
+All stopping rules are off, so both arms of every row run the same number of iterations, and each returns its last iterate.
+$k$ varies with the channel subset (8 to 32 channels, ch, spread over the scalp) and with the number of frames (fr) at all 32 channels.
+In the tables, each row covers the three seeds and shows the worst of them for the largest and lowest values.
+
+### Precision alone
+
+| Arm | k | Data | Stop, both arms | Largest LL difference | Mean correlation | Lowest component | Components below 0.95 | Largest Amari distance |
+|---|---:|---|---|---:|---:|---:|---:|---:|
+| PyTorch float32 | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | 7.4e-6 | 0.999999969 | 0.99999988 | 0 of 24 | 7.0e-5 |
+| PyTorch float32 | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | 9.8e-6 | 0.99999941 | 0.999986 | 0 of 48 | 2.3e-4 |
+| PyTorch float32 | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | 1.1e-6 | 0.99999988 | 0.9999988 | 0 of 72 | 7.8e-5 |
+| PyTorch float32 | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.1e-6 | 0.99999984 | 0.9999967 | 0 of 96 | 7.1e-5 |
+| PyTorch float32 | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | 3.4e-6 | 0.999979 | 0.99971 | 0 of 96 | 1.2e-3 |
+| PyTorch float32 | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | 9.5e-6 | 0.9999926 | 0.99978 | 0 of 96 | 4.2e-4 |
+| MLX float32 | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | 5.5e-6 | 0.999999966 | 0.99999976 | 0 of 24 | 5.9e-5 |
+| MLX float32 | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | 1.2e-5 | 0.99999924 | 0.999983 | 0 of 48 | 2.6e-4 |
+| MLX float32 | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | 1.1e-6 | 0.9999985 | 0.999961 | 0 of 72 | 2.3e-4 |
+| MLX float32 | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.9e-6 | 0.99999990 | 0.9999981 | 0 of 96 | 4.3e-5 |
+| MLX float32 | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | 6.0e-6 | 0.99988 | 0.9972 | 0 of 96 | 2.7e-3 |
+| MLX float32 | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | 3.0e-6 | 0.9999990 | 0.999989 | 0 of 96 | 1.2e-4 |
+
+**Float32 reaches the float64 solution at every $k$ tested.**
+The log-likelihoods agree to 1.2e-5 or better, about five significant digits, and none of the 864 matched components falls below a correlation of 0.95; the lowest is 0.997.
+There is no trend with $k$ between 10 and 477.
+Scoring each float32 solution again in float64 gives the same largest difference,
+so it lies in the fitted parameters; rounding in the reported float32 log-likelihood adds little.
+
+### Implementation alone
+
+| Arm | k | Data | Stop, both arms | Largest LL difference | Mean correlation | Lowest component | Components below 0.95 | Largest Amari distance |
+|---|---:|---|---|---:|---:|---:|---:|---:|
+| Reference, shared start | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | 3.6e-6 | 0.999999974 | 0.99999979 | 0 of 24 | 8.5e-5 |
+| Reference, shared start | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | 1.5e-5 | 0.9999989 | 0.999976 | 0 of 48 | 3.2e-4 |
+| Reference, shared start | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | 7.3e-7 | 0.999999919 | 0.99999910 | 0 of 72 | 6.0e-5 |
+| Reference, shared start | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.2e-6 | 0.999999945 | 0.99999915 | 0 of 96 | 3.3e-5 |
+| Reference, shared start | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | 2.6e-6 | 0.99999911 | 0.999986 | 0 of 96 | 2.4e-4 |
+| Reference, shared start | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | 1.9e-6 | 0.99999925 | 0.9999921 | 0 of 96 | 1.2e-4 |
+| Reference, own draw | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | 3.9e-5 | 0.9999918 | 0.999972 | 0 of 24 | 1.2e-3 |
+| Reference, own draw | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | 2.7e-4 | 0.99985 | 0.9978 | 0 of 48 | 4.2e-3 |
+| Reference, own draw | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | 3.4e-5 | 0.9985 | 0.9889 | 0 of 72 | 8.4e-3 |
+| Reference, own draw | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.1e-3 | 0.9722 | 0.5731 | 12 of 96 | 4.3e-2 |
+| Reference, own draw | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | 7.3e-4 | 0.9972 | 0.9583 | 0 of 96 | 8.9e-3 |
+| Reference, own draw | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | 3.8e-4 | 0.9478 | 0.4923 | 23 of 96 | 3.3e-2 |
+
+From a shared start, the two float64 implementations agree to 1.5e-5 in log-likelihood, with a lowest component of 0.99998.
+From its own draw, the reference ends farther away: up to 1.1e-3 in log-likelihood, with 35 of 432 components below 0.95.
+Two pamica float64 fits from different seeds differ as much, by up to 1.2e-3 with 45 of 432 components below 0.95.
+All of those components are at $k \leq 30$.
+The starting point therefore has the largest effect here, on the log-likelihood roughly a hundred times that of precision or implementation.
+
+??? note "Longer fits, Newton, and the seed-to-seed comparison"
+
+    6000 iterations, seed 42.
+    The gap is largest at $k = 10$, where the reference and PyTorch in float64 differ by as much as float32 and float64 do (6.6e-5 and 5.4e-5):
+
+    | Arm | k | Data | Stop, both arms | Largest LL difference | Mean correlation | Lowest component | Components below 0.95 | Largest Amari distance |
+    |---|---:|---|---|---:|---:|---:|---:|---:|
+    | PyTorch float32 | 477 | 8 ch, 30504 fr | `max_iter`, 6000 | 1.6e-7 | 0.999999989 | 0.999999964 | 0 of 8 | 3.1e-5 |
+    | PyTorch float32 | 119 | 16 ch, 30504 fr | `max_iter`, 6000 | 4.9e-8 | 0.999999984 | 0.99999987 | 0 of 16 | 1.8e-5 |
+    | PyTorch float32 | 53 | 24 ch, 30504 fr | `max_iter`, 6000 | 2.7e-7 | 0.99999961 | 0.9999981 | 0 of 24 | 9.1e-5 |
+    | PyTorch float32 | 30 | 32 ch, 30504 fr | `max_iter`, 6000 | 7.5e-8 | 0.999999942 | 0.99999955 | 0 of 32 | 2.6e-5 |
+    | PyTorch float32 | 20 | 32 ch, 20480 fr | `max_iter`, 6000 | 1.6e-6 | 0.9999960 | 0.999964 | 0 of 32 | 2.4e-4 |
+    | PyTorch float32 | 10 | 32 ch, 10240 fr | `max_iter`, 6000 | 5.4e-5 | 0.99989 | 0.9989 | 0 of 32 | 1.2e-3 |
+    | MLX float32 | 477 | 8 ch, 30504 fr | `max_iter`, 6000 | 1.6e-7 | 0.9999999927 | 0.999999970 | 0 of 8 | 2.3e-5 |
+    | MLX float32 | 119 | 16 ch, 30504 fr | `max_iter`, 6000 | 4.9e-8 | 0.9999999931 | 0.999999945 | 0 of 16 | 1.2e-5 |
+    | MLX float32 | 53 | 24 ch, 30504 fr | `max_iter`, 6000 | 2.7e-6 | 0.999951 | 0.99963 | 0 of 24 | 8.5e-4 |
+    | MLX float32 | 30 | 32 ch, 30504 fr | `max_iter`, 6000 | 5.5e-7 | 0.99999971 | 0.9999969 | 0 of 32 | 5.9e-5 |
+    | MLX float32 | 20 | 32 ch, 20480 fr | `max_iter`, 6000 | 8.5e-7 | 0.99999983 | 0.99999918 | 0 of 32 | 6.3e-5 |
+    | MLX float32 | 10 | 32 ch, 10240 fr | `max_iter`, 6000 | 3.2e-5 | 0.999923 | 0.99937 | 0 of 32 | 1.0e-3 |
+    | Reference, shared start | 477 | 8 ch, 30504 fr | `max_iter`, 6000 | 2.2e-7 | 0.9999977 | 0.9999912 | 0 of 8 | 3.6e-4 |
+    | Reference, shared start | 119 | 16 ch, 30504 fr | `max_iter`, 6000 | 5.1e-9 | 0.99999976 | 0.9999985 | 0 of 16 | 8.9e-5 |
+    | Reference, shared start | 53 | 24 ch, 30504 fr | `max_iter`, 6000 | 8.3e-8 | 0.999999957 | 0.99999973 | 0 of 24 | 3.1e-5 |
+    | Reference, shared start | 30 | 32 ch, 30504 fr | `max_iter`, 6000 | 2.5e-7 | 0.999999928 | 0.99999934 | 0 of 32 | 2.9e-5 |
+    | Reference, shared start | 20 | 32 ch, 20480 fr | `max_iter`, 6000 | 1.1e-6 | 0.9999987 | 0.999990 | 0 of 32 | 1.5e-4 |
+    | Reference, shared start | 10 | 32 ch, 10240 fr | `max_iter`, 6000 | 6.6e-5 | 0.999983 | 0.99959 | 0 of 32 | 3.4e-4 |
+
+    Newton on, 2000 iterations, three seeds:
+
+    | Arm | k | Data | Stop, both arms | Largest LL difference | Mean correlation | Lowest component | Components below 0.95 | Largest Amari distance |
+    |---|---:|---|---|---:|---:|---:|---:|---:|
+    | PyTorch float32 | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.5e-5 | 0.99984 | 0.9949 | 0 of 96 | 2.7e-3 |
+    | MLX float32 | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 1.3e-5 | 0.99989 | 0.9961 | 0 of 96 | 2.2e-3 |
+    | Reference, shared start | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 2.6e-6 | 0.999989 | 0.99983 | 0 of 96 | 6.2e-4 |
+
+    PyTorch float64 from two seeds, 2000 iterations, the three pairs of seeds:
+
+    | Arm | k | Data | Stop, both arms | Largest LL difference | Mean correlation | Lowest component | Components below 0.95 | Largest Amari distance |
+    |---|---:|---|---|---:|---:|---:|---:|---:|
+    | PyTorch float64, two seeds | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | 7.5e-5 | 0.9999934 | 0.999977 | 0 of 24 | 1.1e-3 |
+    | PyTorch float64, two seeds | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | 9.3e-5 | 0.99986 | 0.9988 | 0 of 48 | 2.8e-3 |
+    | PyTorch float64, two seeds | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | 5.9e-5 | 0.9989 | 0.9830 | 0 of 72 | 5.1e-3 |
+    | PyTorch float64, two seeds | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | 9.2e-4 | 0.9468 | 0.6081 | 21 of 96 | 4.3e-2 |
+    | PyTorch float64, two seeds | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | 1.2e-3 | 0.9912 | 0.8743 | 5 of 96 | 1.5e-2 |
+    | PyTorch float64, two seeds | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | 3.8e-4 | 0.9714 | 0.7858 | 19 of 96 | 2.7e-2 |
+
+### Where each fit stops by itself
+
+The fits above have their stopping rules off.
+With pamica's default stops and a budget of 2000 iterations, the same float64, float32 and reference fits all run to `max_iter`, at every $k$, and with Newton on or off
+(seed 42 at every $k$, all three seeds on the full sample).
+Before issue #362 that was different for float32:
+with `float32_ll_tol=0`, which restores the earlier rule, PyTorch and MLX fits with Newton on stop on `min_dll` at iterations 1106 to 1832,
+and 8-channel fits with Newton off at 1226 and 1404.
+The Newton fits then end up to 3.6e-4 below the float64 log-likelihood, with a lowest component of 0.917.
+From the same starts, the full-length float32 fits stay within 1.5e-5 and above 0.99.
+
+??? note "Stop reason and iteration of every default-stop fit"
+
+    Newton off, seed 42 (all three seeds at $k = 30$):
+
+    | k | Data | PyTorch float64 | Reference, shared start | PyTorch float32 | MLX float32 | PyTorch float32, `float32_ll_tol=0` | MLX float32, `float32_ll_tol=0` |
+    |---:|---|---|---|---|---|---|---|
+    | 477 | 8 ch, 30504 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `min_dll`, 1226 | `min_dll`, 1404 |
+    | 119 | 16 ch, 30504 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 |
+    | 53 | 24 ch, 30504 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 |
+    | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 |
+    | 20 | 32 ch, 20480 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 |
+    | 10 | 32 ch, 10240 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 |
+
+    Newton on, seeds 42, 7 and 13:
+
+    | k | Data | PyTorch float64 | Reference, shared start | PyTorch float32 | MLX float32 | PyTorch float32, `float32_ll_tol=0` | MLX float32, `float32_ll_tol=0` |
+    |---:|---|---|---|---|---|---|---|
+    | 30 | 32 ch, 30504 fr | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `max_iter`, 2000 | `min_dll`, 1106; `min_dll`, 1206; `min_dll`, 1725 | `min_dll`, 1127; `min_dll`, 1210; `min_dll`, 1832 |
+
+### What this says about the ~0.98 plateau
+
+The frame sweep above levels off near 0.98 at $k \geq 60$, and at $k = 152$ its three pairs gave:
+
+| Pair at $k = 152$ (70 channels, before epic #324) | Mean correlation | What differed |
+|---|---:|---|
+| native Fortran float64 vs PyTorch-CUDA float64 | 0.995 | implementation and start |
+| native Fortran float64 vs PyTorch-CUDA float32 | 0.971 | implementation, start, precision and 265 iterations |
+| PyTorch-CUDA float64 vs PyTorch-CUDA float32 | 0.979 | precision and 265 iterations |
+
+The lower float32 rows were once read as the cost of single precision (issue #206).
+The controlled fits do not support that reading:
+with matched iterations, precision alone lowers the mean correlation by at most 5e-4 on the bundled sample, with Newton on or off.
+The different starts and the float32 fit's early stop at iteration 1735, a kind of stop issue #362 has since removed, are the likelier causes.
+Repeating the $k = 152$ pairs with matched iterations needs the external recording and an RTX 4090, and has not been done.
 
 ## EEGLAB drop-in round-trip
 
@@ -550,54 +730,81 @@ Full usage is in the [EEGLAB interoperability guide](eeglab.md); tests are in `p
 
 ## Performance across backends
 
-Throughput on real EEG (OpenNeuro ds002718 sub-002; `n_mix=3`, `pdftype=0`, `block_size=512`, warmed, min-of-repeats).
-CPU, MPS, and MLX were measured on Apple Silicon; CUDA on a separate NVIDIA RTX 4090 host,
-so MLX-versus-CUDA reads as "best Apple-GPU path versus a strong NVIDIA GPU", not a same-box comparison.
-These tables predate epic #324.
-A same-session check on the Apple M4 Pro at 70 channels (`benchmark_dimsweep.py`, 30000 frames, 25 iterations, three repeats; issue #351)
-found per-iteration cost unchanged by the epic: 33.3 and 33.1 ms for MLX, 190.8 and 189.4 ms for torch-CPU float64, 165.1 and 166.7 ms for torch-MPS float32, before and after.
+Two sets of measurements follow.
+The bundled sample was re-measured with the current code on an Apple M4 Pro.
+The external 70-channel recording and the RTX 4090 were not available for that, so those tables keep their original figures, each with its commit or date, and host.
+All of them use `n_mix=3`, `pdftype=0`, seed 42 and Newton off, and warm every backend up before timing it.
 
-### Single-model, ms/iteration
+### Bundled sample: every Apple Silicon backend
 
-| channels | MLX f32 | CUDA f32 | CUDA f64 | torch-CPU f32 | torch-CPU f64 | torch-MPS f32 | NumPy f64 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 15.4 | 35.5 | 35.0 | 52 | 71 | 189 | 142 |
-| 32 | 21.3 | 35.5 | 36.2 | 143 | 161 | 162 | 287 |
-| 48 | 19.5 | 36.0 | 35.9 | 151 | 168 | 168 | 426 |
-| 70 | 25.2 | 35.6 | 38.6 | 173 | 193 | 255 | 622 |
+Measured on 2026-12-22 at commit 4d69a98 on an Apple M4 Pro (14 cores, 64 GB, macOS 27, PyTorch 2.12.1, MLX 0.32.0),
+all 30504 frames, `block_size=8192` (the default), 40 iterations, PyTorch on its default 10 CPU threads
+(`.context/issue-361/backend_timing.py`; each cell is the lowest of six fits, three in each of two sweeps).
+One model, ms/iteration:
 
-MLX is the fastest option on Apple Silicon and stays roughly flat with channel count (~7x over torch-CPU).
-PyTorch-MPS is *not* a win at this `block_size=512` (at or worse than CPU); it is also markedly more
-block-size-sensitive than the CPU or MLX figures above (issue #216, bundled sample): it falls to 30.5
-ms/iteration at the current 8192 default, still behind CPU's 21.7 ms/iteration there, and to 13.5
-ms/iteration at a further-tuned single-block size that puts the whole sample in one block -- memory-limited
-rather than a free win, since peak block memory scales with `block_size`, which is why 8192 stays the
-shipped default -- below the CPU's 15.8 ms there. MLX remains fastest throughout,
-so it stays the recommendation over `device="mps"` on Apple hardware.
-CUDA float32 and float64 are near-identical here (launch-bound at this size). NumPy is the reference implementation, not a production path.
+| channels | MLX f32 | torch-MPS f32 | torch-CPU f32 | torch-CPU f64 | NumPy f64 |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 4.8 | 13.5 | 14.0 | 15.8 | 45.6 |
+| 16 | 7.0 | 15.4 | 16.3 | 18.8 | 91.5 |
+| 24 | 13.5 | 25.9 | 20.0 | 24.5 | 137.6 |
+| 32 | 12.1 | 20.7 | 22.0 | 28.0 | 185.6 |
+
+Two models at 32 channels, ms/iteration:
+
+| `block_size` | MLX f32 | torch-MPS f32 | torch-CPU f32 | torch-CPU f64 | NumPy f64 |
+|---:|---:|---:|---:|---:|---:|
+| 512 | 45.9 | 309.4 | 281.8 | 315.3 | 677.5 |
+| 8192 | 20.7 | 39.0 | 43.6 | 55.3 | 441.5 |
+
+MLX is the fastest path at every size, 1.5 to 2.9 times faster than PyTorch float32 on the CPU with one model and 2.1 times with two at the default block size.
+PyTorch on the Apple GPU (MPS) looks level with the CPU in these lowest values, but it is usually slower: [the next section](#block-size-sensitivity) shows its two speeds.
+On the CPU, float32 takes 11 to 21% less time than float64 (`AMICA` runs float64 by default).
+NumPy is the readable reference implementation and is not meant for production runs.
+
+Every backend starts from the same draw here, NumPy included,
+and after 40 iterations their log-likelihoods agree to 7e-6 with one model and 2e-5 with two.
 
 ### Block-size sensitivity
 
 `block_size` trades memory for dispatch overhead, and backends differ sharply in how much they benefit.
-Measured on an Apple M4 Pro (14 cores), the bundled 32-channel sample (30504 frames), float32,
-`n_mix=3`, `pdftype=0`, seed 42, warm, per-iteration cost in ms (issue #216):
+Measured with the same setup at 32 channels, in ms/iteration:
+the median of seven rounds with the backends taking turns, and the range over the rounds (`.context/issue-361/block_size_spread.py`).
 
-| block_size | PyTorch-MPS | MLX | PyTorch-CPU |
+| `block_size` | MLX f32 | torch-MPS f32 | torch-CPU f32 | torch-CPU f64 |
+|---:|---:|---:|---:|---:|
+| 512 | 30.4 (28.5 to 34.8) | 263.9 (183.5 to 308.1) | 143.8 (139.7 to 149.1) | 162.6 (155.3 to 168.6) |
+| 2048 | 17.9 (14.4 to 20.5) | 86.1 (66.3 to 123.3) | 58.6 (48.2 to 64.0) | 63.8 (58.4 to 68.4) |
+| 8192 | 16.0 (11.9 to 17.4) | 32.5 (27.6 to 41.0) | 24.7 (22.6 to 27.2) | 36.0 (31.5 to 41.4) |
+| 30504 | 16.0 (15.8 to 16.9) | 27.0 (25.6 to 32.9) | 21.9 (21.0 to 24.1) | 33.0 (31.9 to 37.3) |
+
+**MLX is the fastest backend at every block size,** so it stays the recommendation on Apple hardware however `block_size` is set.
+Every backend is dispatch-bound at small blocks: from 512 to a single block the medians fall 10x for PyTorch-MPS, 6.6x for PyTorch float32 on the CPU, 4.9x in float64 and 1.9x for MLX.
+Nearly all of that is reached at the default 8192, beyond which the ranges overlap.
+A single block of 30504 frames is also a memory-bound extreme, since peak block memory scales with `block_size`, which is why 8192 stays the default.
+The log-likelihood after 40 iterations stays within 6e-6 across all block sizes and backends (-3.43864), so the setting affects speed only.
+
+**PyTorch-MPS runs at two speeds.**
+At 8192 a round takes either 20 to 25 ms or 28 to 41 ms, and with a single block it can take as little as 14 ms or as much as 42 ms.
+We have not determined what selects the speed.
+Counting every interleaved round (41 per block size, over three versions of the package),
+MPS was slower than PyTorch float32 on the CPU in 32 at 8192 and in 32 with a single block.
+At 512 its rounds span 183 to 308 ms, and the two sweeps above measured 136 and 298 ms.
+So at the default block size expect MPS to be slower than the CPU most of the time, and use MLX when speed matters.
+
+This table replaces the measurement of 2026-08-23 (issue #216, commit df6b3ad), which the paper quotes:
+
+| `block_size` | MLX f32 | torch-MPS f32 | torch-CPU f32 |
 |---:|---:|---:|---:|
-| 512 (former default) | 431.3 | 29.5 | 144.0 |
-| 2048 | 89.7 | 12.4 | 49.3 |
-| 8192 (current default) | 30.5 | 11.3 | 21.7 |
-| 30504 (single block) | 13.5 | 11.4 | 15.8 |
+| 512 | 29.5 | 431.3 | 144.0 |
+| 2048 | 12.4 | 89.7 | 49.3 |
+| 8192 | 11.3 | 30.5 | 21.7 |
+| 30504 | 11.4 | 13.5 | 15.8 |
 
-All three backends are dispatch-bound at small block sizes, but by very different margins: PyTorch-MPS
-improves 32x from 512 to a single block, PyTorch-CPU 9x, MLX only 2.6x. Log-likelihood after 40
-iterations is unchanged across every block size on both devices (-3.43856 to six significant digits),
-so this is a pure throughput knob on this data, not a correctness one, and the comparison across block
-sizes is valid. MLX is the fastest Apple backend at every block size measured here, including the
-current 8192 default and the further-tuned single-block setting, so it stays the recommendation on
-Apple hardware regardless of how `block_size` is tuned. The `30504` row is a memory-bound extreme
-(the whole sample as one block), not a free win: peak block memory scales with `block_size`, which is
-why 8192, not 30504, stays the shipped default.
+The MLX and CPU columns are close to the lowest values measured now.
+So is the MPS value with a single block, which is its faster speed (14.1 ms now).
+The 431 ms at 512 did not reproduce.
+Timed in alternation on today's software, the package of that commit, the one measured here and a later one (47a4587) show the same spread
+(`.context/issue-361/raw/package_alternation.json`), so changes in pamica do not explain the difference.
 
 Since the optimum moves with host, device and data, `do_opt_block` (issue #232, off by default) can
 search for it instead: it times candidate sizes on your actual data at the start of `fit` and keeps
@@ -607,11 +814,38 @@ is timing-based and therefore machine-dependent, so a parity run must leave it o
 for the full caveat and for how a candidate that cannot be allocated is handled (skipped, not fatal --
 the one place the reference implementation exits where it should degrade).
 
+### External recording at `block_size=512`
+
+Measured on OpenNeuro ds002718 sub-002 (30000 frames, 25 iterations; commit b923b8a, 2026-07-08, before epic #324).
+CPU, MPS and MLX ran on Apple Silicon and CUDA on a separate NVIDIA RTX 4090 host,
+so MLX against CUDA reads as "best Apple-GPU path against a strong NVIDIA GPU".
+A same-session check on the Apple M4 Pro at 70 channels (issue #351) found the per-iteration cost unchanged by the epic:
+33.3 and 33.1 ms for MLX, 190.8 and 189.4 ms for torch-CPU float64, 165.1 and 166.7 ms for torch-MPS float32, before and after.
+One model, ms/iteration:
+
+| channels | MLX f32 | CUDA f32 | CUDA f64 | torch-CPU f32 | torch-CPU f64 | torch-MPS f32 | NumPy f64 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 15.4 | 35.5 | 35.0 | 52 | 71 | 189 | 142 |
+| 32 | 21.3 | 35.5 | 36.2 | 143 | 161 | 162 | 287 |
+| 48 | 19.5 | 36.0 | 35.9 | 151 | 168 | 168 | 426 |
+| 70 | 25.2 | 35.6 | 38.6 | 173 | 193 | 255 | 622 |
+
+Two models (20000 frames, 20 iterations; commit e4433aa, 2026-07-08), ms/iteration:
+
+| channels | MLX f32 | torch-CPU f32 | torch-MPS f32 | NumPy f64 |
+|---:|---:|---:|---:|---:|
+| 32 | 38 | 187 | 291 | 869 |
+| 70 | 45 | 224 | 270 | 928 |
+
+At this block size MLX is about 7 times faster than PyTorch on the CPU with one model and 5 times with two, and roughly flat in the channel count.
+Most of that margin comes from dispatch overhead, which a larger block removes: at the default 8192 it is the 1.5 to 2.9 times of the bundled sample above.
+CUDA float32 and float64 are near-identical, since the GPU is launch-bound at this size.
+
 ### CPU core-scaling and native Fortran
 
-The table above uses each platform's default thread count and has no Fortran row.
+The tables above use each platform's default thread count and have no Fortran row.
 A separate core-count sweep (`--threads`, real ds002718 sub-002 EEG, 70 channels, `n_mix=3`,
-`pdftype=0`, `do_newton` off, `block_size=512`) adds native Fortran (via `OMP_NUM_THREADS`) alongside torch-CPU (`set_num_threads`) and NumPy (`threadpoolctl`) on the same two machines as above, GPU backends run once since they are thread-independent:
+`pdftype=0`, `do_newton` off, `block_size=512`; commit 6410e04, 2026-07-08, before epic #324 and not re-measured since) adds native Fortran (via `OMP_NUM_THREADS`) alongside torch-CPU (`set_num_threads`) and NumPy (`threadpoolctl`) on the same two machines as above, GPU backends run once since they are thread-independent:
 
 | backend (Intel Core i9-13900K / RTX 4090 workstation, 24 cores / 32 threads) | 4c | 8c | 12c | 16c | 24c |
 |---|---:|---:|---:|---:|---:|
@@ -643,18 +877,6 @@ native-Fortran@24c is marginally faster in raw ms/iteration only by pinning ever
 Native-Fortran timing at ≤32 channels is at or below the binary's ~10 ms stamp resolution, so trust the 48/70-channel scaling curve;
 the full 16/32/48/70-channel grid is in the result JSONs alongside `.context/issue-84/phase2_cpu_scaling.md`.
 
-### Multi-model (n_models=2), ms/iteration
-
-| channels | MLX f32 | torch-CPU f32 | torch-MPS f32 | NumPy f64 |
-|---:|---:|---:|---:|---:|
-| 32 | 38 | 187 | 291 | 869 |
-| 70 | 45 | 224 | 270 | 928 |
-
-The Apple-GPU win extends to multi-model at this `block_size=512`: MLX ~38-45 ms/iteration, ~5x over
-torch-CPU, with MPS still losing. Unlike the single-model figures above, this configuration has not
-been re-swept at the current 8192 default (issue #216 covered single-model only), so whether the gap
-narrows here too is untested.
-
 ### Cross-backend log-likelihood agreement (single-model)
 
 The log-likelihood each backend reaches with the same settings and the same start,
@@ -675,7 +897,8 @@ and adding 1e-9 µV to one sample changes the torch-CPU value by 1.3e-15 after o
 (the trajectory has a likelihood decrease on its 25th iteration).
 The 70-channel differences are of the same size as that sensitivity,
 and the code before epic #324's changes to the fit (e38aa11) shows the same growth.
-NumPy is called without a seed here, so it starts from its own draw, which is why its column sits apart (by up to 4.2e-3 at 70 channels).
+NumPy ran without a seed in this measurement, so it started from its own draw, which is why its column sits apart (by up to 4.2e-3 at 70 channels).
+The sweep now passes it seed 42 too (issue #360); on the bundled sample it then agrees with PyTorch float64 to 1.1e-6 ([above](#bundled-sample-every-apple-silicon-backend)).
 The component-level float32 comparison is in [the per-backend rows](#parity-rows-per-backend):
 from a shared start, MLX float32 and PyTorch float64 agree to a mean matched correlation of 0.99999991 after 100 iterations.
 
@@ -699,8 +922,8 @@ Tests live under `pamica/tests/`: `torch_tests/test_ng_backend.py`, `torch_tests
 
 ## Which convergence criterion actually stops a fit
 
-AMICA ships four stops. On recordings the size of the bundled sample, only two of
-them fire, and it is worth knowing which before concluding that one is broken.
+AMICA ships four stops. On recordings the size of the bundled sample, a default fit
+almost always ends on `max_iter`, and it is worth knowing why before concluding that one of the others is broken.
 
 The pamica backends share these defaults (issue #354):
 `AMICA`/`AMICATorchNG` and `AMICAMLXNG` take theirs from the constructor signature (`max_iter` from `fit`),
@@ -725,15 +948,22 @@ backend-differences guide), taking `AMICATorchNG`'s off-by-default.
 
 Which of them actually ends a fit:
 
-- **`min_dll` normally wins**, at iteration 326-1076 depending on the BLAS build,
-  when `max_iter` is large enough to let it. At the default
-  `max_iter=100` the fit always ends on `max_iter` before `min_dll` can
-  fire, so a default run on any pamica backend is iteration-limited, not converged. Raise
-  `max_iter` if you want the likelihood stop to be the one that decides.
+- **`max_iter` decides on the bundled sample.** With the default stops and a 2000-iteration budget,
+  neither PyTorch float64 nor the reference stopped earlier from any of three seeds, with Newton on or off
+  ([the controlled contrasts](#precision-and-implementation-measured-separately)).
+  So a fit at the default `max_iter=100` is iteration-limited on every pamica backend: raise `max_iter` for a longer fit.
+- **`min_dll` needs gains below `1e-9` on six iterations in a row,** which this sample does not reach soon:
+  after 6000 iterations the float64 log-likelihood still gains 5e-9 to 4e-8 per iteration ($k$ from 10 to 477, Newton off).
+  Those last gains were read from the full run trajectories; `controlled_fits.json` (in `.context/issue-361/raw/`) stores each fit's final log-likelihood, without the per-iteration values.
+  A smaller problem can meet it; a one-component Newton fit of 4096 frames stops on it after a few hundred iterations.
+  To let the likelihood decide, raise `min_dll` as well as `max_iter`.
+- **A float32 fit** resolves the log-likelihood to about 2.4e-7, so it measures `min_dll` over many iterations
+  and ignores decreases within its rounding error (issue #362).
+  With `float32_ll_tol=0`, the rule before that issue, float32 Newton fits of this sample met `min_dll` at iterations 1106 to 1832.
 - **`min_nd` never fires** on a recording this size, in any of the four
   implementations. This is the subject of the rest of this section.
 - **`minlrate` needs sustained likelihood decreases** to anneal the learning rate
-  all the way to the floor. The bundled sample stops on `min_dll` (or `max_iter`)
+  all the way to the floor. The bundled sample reaches `max_iter`
   long before that, so it is not a stop you will meet here.
 
 **`min_nd` is not reachable on a recording this size, in any of the four

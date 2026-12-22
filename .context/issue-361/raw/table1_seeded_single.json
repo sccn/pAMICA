@@ -1,0 +1,79 @@
+{
+ "per_seed": {
+  "301": {
+   "reference_ll": -3.3995840201525076,
+   "pamica_ll": -3.3997216530763565,
+   "mean_corr": 0.9996793734415134,
+   "min_corr": 0.9979067510108317,
+   "amari": 0.002735532721862598
+  },
+  "302": {
+   "reference_ll": -3.3998308533880097,
+   "pamica_ll": -3.399558597670594,
+   "mean_corr": 0.9992536359094952,
+   "min_corr": 0.996367221176722,
+   "amari": 0.004239642403721636
+  },
+  "303": {
+   "reference_ll": -3.399359300888527,
+   "pamica_ll": -3.3996768215064535,
+   "mean_corr": 0.9983067948011397,
+   "min_corr": 0.9886733051178457,
+   "amari": 0.006251124918050967
+  },
+  "304": {
+   "reference_ll": -3.3995282038910886,
+   "pamica_ll": -3.399518642876667,
+   "mean_corr": 0.9993690228927055,
+   "min_corr": 0.9937608639863685,
+   "amari": 0.003186235332946183
+  },
+  "305": {
+   "reference_ll": -3.3994930785272324,
+   "pamica_ll": -3.399432015696039,
+   "mean_corr": 0.9995861915348705,
+   "min_corr": 0.9978763522795318,
+   "amari": 0.0031731142289959436
+  }
+ },
+ "five_pairs": {
+  "n": 5,
+  "mean_corr": 0.9992390037159448,
+  "min_corr": 0.9886733051178457,
+  "mean_amari": 0.003917129921115465,
+  "max_amari": 0.006251124918050967
+ },
+ "all_pairs": {
+  "n": 25,
+  "mean_corr": 0.9990523864615986,
+  "min_corr": 0.9809288018630137,
+  "mean_amari": 0.00441589167915488,
+  "max_amari": 0.006865259642177373
+ },
+ "reference_vs_reference": {
+  "n": 10,
+  "mean_corr": 0.9987122064231702,
+  "min_corr": 0.9816205369210198,
+  "mean_amari": 0.005834320075276311,
+  "max_amari": 0.008762045272554368
+ },
+ "pamica_refit": [
+  {
+   "seed": 301,
+   "bit_identical": true,
+   "max_abs_difference": 0.0
+  }
+ ],
+ "reference_threads": 1,
+ "reference_version": "v0.3.3",
+ "provenance": {
+  "commit": "b9cc6443a0658415f4ee7eb28d499a9b664b6dd0",
+  "package_tree": "46aa19c7e6794e2e2d9d0ca919d0a0de6c066b93",
+  "package_modified": false,
+  "host": "Darwin 27.3.0 arm64",
+  "torch": "2.12.1",
+  "numpy": "2.5.0",
+  "torch_threads": 1,
+  "mlx": "0.32.0"
+ }
+}
