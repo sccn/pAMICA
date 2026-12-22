@@ -801,9 +801,16 @@ and on MLX, which computes in float32, to 1.9e-7 and 9.1e-8.
 
 **Channels with zero variance.**
 A flat channel is scaled by zero, as in the source, and one WARNING names it.
+With `do_mean=True` this holds at any constant level:
+subtracting the mean of a constant float64 channel can leave round-off, which pamica treats as zero variance.
+The reference reads float32 files, where that subtraction is exact.
 The fit keeps its full width, and the flat channel's row in the sensor-space maps is zero;
 there the reference's own back-map divides by a zero singular value (amica15.f90:574-576).
-Dropping such channels before fitting is the better choice.
+
+Drop flat channels before fitting.
+The scaled data are rank deficient while the fit still has one source per channel, so the likelihood can collapse.
+On the bundled sample with one channel held constant, the log-likelihood fell from -2.64 to -10.00 on the third iteration,
+in PyTorch, in NumPy and in the local reference build alike.
 
 ## `mir_step`'s upfront PCA-reduction gate
 

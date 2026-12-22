@@ -15,7 +15,7 @@ This is what the Fortran reference's source does when sphering is off (amica15.f
 pamica fitted the unscaled data (issue #328).
 The reported log-likelihood now also includes the reference's term for the scaling, `sum(0.5*log(S(i,i)))`, which is half of the log-determinant,
 and `do_mean=False` scales by the root mean square, since the reference does not center the data again.
-A channel with zero variance is scaled by zero, with a warning that names it.
+A flat channel is scaled by zero, with a warning that names it; drop such channels before fitting, because the likelihood can collapse with them, as it does in the reference.
 `pamica.numpy_impl.data.preprocess_data` follows the same rule.
 Fits with sphering on, the default, are unchanged.
 Refit any `do_sphere=False` model you want to compare with new ones; saved models still load and transform as they were fitted.
