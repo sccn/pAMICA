@@ -902,7 +902,11 @@ class AMICAMLXNG:
         # name/default/semantics as AMICATorchNG. See _fit_once for the
         # per-iteration tracking and the end-of-fit restore decision.
         self.keep_best = keep_best
+        # The seed the current parameters came from: the constructor's until a
+        # fit, then the winning restart's. _init_seed keeps the constructor's,
+        # which state_dict() persists as the configuration (issue #307).
         self.seed = seed
+        self._init_seed = seed
 
         # Best-of-N restarts (issue #198), a pamica extension: Fortran has no
         # search over seeds. Resolved here so a bad configuration fails before
@@ -4235,7 +4239,10 @@ class AMICAMLXNG:
             "pcadb": None if self.pcadb is None else float(self.pcadb),
             "mineig": self.mineig,
             "mineig_rel": self.mineig_rel,
-            "seed": self.seed,
+            # The constructor's seed, from which a reload derives the restart
+            # seeds; the winning restart's is ``winner_seed`` in ``extra``
+            # (issue #307). Plain int for the same reason as pcakeep above.
+            "seed": None if self._init_seed is None else int(self._init_seed),
             # Best-of-N restarts (issue #198). Persisted so a reloaded model
             # reconstructs its exact configuration; the restart the fit
             # actually kept is in ``extra`` below.
@@ -4268,6 +4275,9 @@ class AMICAMLXNG:
             "restart_seeds_": list(self.restart_seeds_),
             "restart_lls_": [float(v) for v in self.restart_lls_],
             "restart_stop_reasons_": list(self.restart_stop_reasons_),
+            # The seed the persisted parameters came from (self.seed after a
+            # fit); config["seed"] is the constructor's (issue #307).
+            "winner_seed": None if self.seed is None else int(self.seed),
             # Outlier rejection (issue #123's AMICATorchNG mechanism, epic
             # #278 Phase 3/#289). Deliberately NOT added to _EXTRA_KEYS
             # (which _load_params checks strictly): these are the first
@@ -4493,6 +4503,11 @@ class AMICAMLXNG:
         self.restart_seeds_ = list(extra["restart_seeds_"])
         self.restart_lls_ = list(extra["restart_lls_"])
         self.restart_stop_reasons_ = list(extra["restart_stop_reasons_"])
+        # Additive (issue #307), NOT in _EXTRA_KEYS: a payload without this key
+        # stored the winner's seed as config["seed"], which the constructor
+        # already put in self.seed. Only self.seed is set, so a refit still
+        # derives its restart seeds from the constructor's.
+        self.seed = extra.get("winner_seed", self.seed)
         # Additive-only (issue #123's AMICATorchNG mechanism, epic #278
         # Phase 3/#289), NOT in _EXTRA_KEYS: a payload written before Phase 3
         # simply has no rejection state, and a good_idx of None / numrej of 0
