@@ -24,7 +24,7 @@ that is not listed, that is a bug worth
 | 10 | Restarts across seeds | none (its `maxrestarts` only *recovers* from an early NaN) | available as `n_restarts`, **off by default** (`n_restarts=1`) | the weakest under-determined components are init-basin sensitive, so best-of-N buys robustness; but a default that ran N fits would change every result and cost N times as long | `n_restarts=1` (the default) |
 | 11 | Reconstruction after rank reduction (`AMICAICA.apply`) | output has no representation of the discarded principal component analysis (PCA) subspace (sphere rows past `numeigs` are zero), so any back-projection drops it | the MNE export carries the full PCA basis, so `apply` restores the residual | MNE's own `ICA` does; the residual was never part of the independent component analysis (ICA) decomposition, so it is not ICA's to remove | `apply(..., n_pca_components=ica.n_components_)` |
 | 12 | `pcadb` | parsed (amica15.f90:3459-3461), never used | unset by default; when set alone, keeps the dimensions within `pcadb` dB of the largest eigenvalue; ignored when `pcakeep` is also set | a dB cut is a scale-free way to drop low-variance directions; letting `pcakeep` win preserves what a reference `input.param` that sets both (both bundled files do) means to the binary | leave `pcadb` unset (the default), or set `pcakeep` |
-| 13 | Preprocessing with `do_sphere=False` | divides each channel by its standard deviation and adds a log-determinant term to the likelihood (amica15.f90:516-526) | identity sphere with a zero log-determinant, on all three array backends: the data are fitted unscaled | not a deliberate choice: an existing divergence, found during epic #324 and not yet ported | none yet (issue #328) |
+| 13 | Fitting with `do_sphere=False` | its source divides each channel by its standard deviation and adds `sum(0.5*log(S(i,i)))` to the likelihood (amica15.f90:516-526), then copies the sphere into an array it never allocated (:568), so the binary cannot run `do_sphere 0` (the v0.3.3 macOS build hangs there) | all three array backends apply the source's formula and fit | the formula is explicit in the source, and the failure after it is a missing allocation; [details below](#do_spherefalse-divides-each-channel-by-its-standard-deviation-issue-328) | none: the reference has no working behavior to restore |
 | 14 | `scalestep` | parsed (amica15.f90:3686), never used; rescales every iteration (:1843) | rescales every `scalestep` iterations counted from 1; default 1 matches the reference | pamica has always honored the keyword, and keeping it costs nothing; since issue #333 it counts from 1 like the reference's live cadences (`writestep`, `histstep`) instead of firing on the first iteration | `scalestep=1`, the default |
 | 15 | Restart after a non-finite likelihood (NumPy backend only) | within the first `restartiter` iterations, redraws `A` up to `maxrestarts + 1` times (`numrestarts > maxrestarts` ends the run, amica15.f90:1022-1049); `startover` is set at :1046 and never cleared, so after the first restart the binary never calls `update_params` again (:1115-1122) and the redrawn parameters are never fitted | redraws `A` up to `maxrestarts` times within the same window (counted from 1; `restartiter=0` disables it) and resumes fitting after each restart, with the learning rates and likelihood history reset; the restart uses up that iteration of `max_iter` | the reference's recovery path cannot resume, so its count has nothing to recover into; a restart that fits is the evident intent. PyTorch and MLX have no restart-on-NaN path at all: they stop on the non-finite likelihood (`stop_reason="nan_ll"`), and their `n_restarts` (row 10) is a different mechanism | none for the stalled loop; `maxrestarts` one higher reproduces the reference's count, and `restartiter=0` stops on the first non-finite likelihood, as the reference does with `restartiter=0` |
 | 16 | Defaults of `input.param` keys | the compiled-in defaults are single-precision literals widened to double (amica15_header.f90:66-74), so a key missing from `input.param` takes the float32 rounding of its default: `comp_thresh` is 0.9900000095, and likewise `mineig`, `minlrate`, `rholrate`, `rholratefact`, `invsigmin`, `min_dll`, `min_grad_norm` and `lrate` (0.1000000015, printed by the binary; without the key its ceiling `lrate0` is never set, and the binary's `lrate` drops to 0 after the first iteration); a value given in `input.param` is read as double | the decimal values (`lrate=0.1`), given or defaulted | they are user inputs, and the reference reads any value it is given as double; pamica's native engine and the seeded oracles write every one of these keys, so they never meet the compiled-in values. The constants the reference hard-codes the same way are its values in every backend since issue #344 ([below](#single-precision-constants-issue-344)) | pass the float32 rounding, for example `lrate=float(numpy.float32(0.1))` |
@@ -33,7 +33,7 @@ that is not listed, that is a bug worth
 Rows 1, 2 and 7 arrived with [ADR 0004](https://github.com/sccn/pAMICA/blob/main/.context/decisions/0004-rank-deficient-input-handling.md);
 row 3 with ADR 0003; row 5 with issue #50, extended to the raw backends by issue #306 and to non-finite steps and updates by issue #339; row 8 with issues #60, #240 and #334;
 row 9 with issue #232; row 10 with issue #198; row 11 with issue #322 (ADR 0005);
-row 12 with issue #323; row 13 is recorded, not yet resolved, by issue #328;
+row 12 with issue #323; row 13 with issue #328;
 row 14 with issue #333 (ADR 0006);
 row 15 with issue #335, which also made the NumPy restart window count from 1;
 row 16 with issue #344, which adopted the reference's hard-coded single-precision constants;
@@ -762,37 +762,48 @@ and `pcakeep=0` or `pcadb <= 0` ran to a degenerate `nan_ll` fit.
 The reference has no such check;
 with `pcakeep <= 0` it sets `numeigs = min(pcakeep, ...) <= 0` and carries on, the situation row 2 describes.
 
-## `do_sphere=False` does not scale the channels (issue #328)
+## `do_sphere=False` divides each channel by its standard deviation (issue #328)
 
-This is row 13 of the table above: a known divergence, not a design decision, recorded here until it is resolved.
+This is row 13 of the table above.
+`do_sphere=False` turns off the decorrelation of the channels and keeps their normalization, as the reference's source does.
 
-**What the reference does.**
-With `do_sphere 0` the reference does not skip preprocessing.
-Its no-sphere branch (amica15.f90:516-526) takes the data covariance and sets
-`S = diag(1/sqrt(var_i))` for every channel with positive variance,
-so each channel is divided by its standard deviation before fitting,
-and it accumulates `sldet = sum_i 0.5*log(S(i,i))` into the likelihood.
-`numeigs = nx`, so no dimension is dropped (pamica matches that part; see the previous section).
+**What the reference's source does.**
+Its no-sphere branch (amica15.f90:516-526) takes the data covariance, divided by `N`,
+and sets `S = diag(1/sqrt(var_i))` for every channel with positive variance.
+A channel without variance keeps a zero row.
+It adds `sldet = sum_i 0.5*log(S(i,i))` to the log-likelihood,
+and `numeigs = nx`, so no dimension is dropped.
+The covariance is not centered again after the mean step,
+so with `do_mean=False` `var_i` is the mean square of the channel.
 
 **What pamica does.**
-All three array backends use an identity sphere and `sldet = 0` when `do_sphere=False`,
-so they fit the data unscaled.
+The PyTorch, NumPy and MLX backends apply that formula through one shared function, `pamica.channel_scaling.variance_normalization`.
+Until issue #328 they used an identity sphere and `sldet = 0`, so they fitted the data unscaled.
 
-**Consequences.**
-A `do_sphere=False` fit is not trajectory-comparable to the binary's:
-the natural-gradient EM is not scale-invariant through its fixed near-identity initialization (unit-norm components, whatever the data's scale) and its step sizes, so the two fit differently scaled data.
-The reported log-likelihood also differs by the log-determinant term.
-That term looks inconsistent in the reference itself:
-`log|det S|` for `S = diag(1/sqrt(var_i))` is `-0.5 * sum_i log(var_i)`,
-but the reference adds `0.5*log(S(i,i)) = -0.25 * log(var_i)` per channel, half of that.
-Being a constant added to every model's per-sample log-likelihood,
-it cancels in the model posteriors and does not change the fitted parameters, only the reported likelihood.
-The default `do_sphere=True` path is unaffected.
+**The likelihood term is half of the log-determinant.**
+`log|det S|` for a diagonal `S` is `sum_i log(S(i,i))`, and the reference adds half of it.
+pamica keeps the reference's value.
+The term is a constant added to every model's per-sample log-likelihood,
+so it cancels in the model posteriors and leaves the fitted parameters unchanged.
+It shifts the reported log-likelihood by `sldet / n_channels`,
+which matters when comparing the log-likelihoods of fits with and without sphering.
+To use the full log-determinant, add `model.sldet / n_channels` to the reported value once more
+(`model` being the backend, `AMICA.model_` on the wrapper).
 
-**How to restore the reference behavior.**
-There is no option for it yet.
-Issue #328 decides whether to port the per-channel scaling to all three backends
-and whether to reproduce the reference's `0.5*log(S(i,i))` term or use the full log-determinant with an escape hatch.
+**The reference binary cannot run this branch.**
+After preprocessing, amica15.f90:568 copies `S` into `Stmp2`, which only the sphering branch allocates (:470).
+With `do_sphere 0` the v0.3.3 macOS release binary faults there and never returns, so such a run has to be stopped by hand; the other platforms were not tried.
+This also means the native binary cannot serve as a check for `do_sphere=False` fits.
+pamica's backends are tested against a transcription of the source and against each other instead.
+When the port was written, they were also compared once with a local build of the reference that allocates `Stmp2`, from a shared initialization on the bundled sample:
+after one iteration the log-likelihood agreed to 4.4e-16 and `A` to 4.1e-16 on PyTorch and NumPy,
+and on MLX, which computes in float32, to 1.9e-7 and 9.1e-8.
+
+**Channels with zero variance.**
+A flat channel is scaled by zero, as in the source, and one WARNING names it.
+The fit keeps its full width, and the flat channel's row in the sensor-space maps is zero;
+there the reference's own back-map divides by a zero singular value (amica15.f90:574-576).
+Dropping such channels before fitting is the better choice.
 
 ## `mir_step`'s upfront PCA-reduction gate
 
