@@ -30,6 +30,7 @@ that is not listed, that is a bug worth
 | 16 | Defaults of `input.param` keys | the compiled-in defaults are single-precision literals widened to double (amica15_header.f90:66-74), so a key missing from `input.param` takes the float32 rounding of its default: `comp_thresh` is 0.9900000095, and likewise `mineig`, `minlrate`, `rholrate`, `rholratefact`, `invsigmin`, `min_dll`, `min_grad_norm` and `lrate` (0.1000000015, printed by the binary; without the key its ceiling `lrate0` is never set, and the binary's `lrate` drops to 0 after the first iteration); a value given in `input.param` is read as double | the decimal values (`lrate=0.1`), given or defaulted | they are user inputs, and the reference reads any value it is given as double; pamica's native engine and the seeded oracles write every one of these keys, so they never meet the compiled-in values. The constants the reference hard-codes the same way are its values in every backend since issue #344 ([below](#single-precision-constants-issue-344)) | pass the float32 rounding, for example `lrate=float(numpy.float32(0.1))` |
 | 17 | Default settings | the compiled defaults (amica15_header.f90); EEGLAB's `runamica15.m` writes its own choices into `input.param` | the compiled defaults, except `pdftype=0`, `block_size=8192` and `max_iter=100` (and the settings of rows 1, 3 and 9) | the binary falls back to its compiled values for any key an `input.param` leaves out; the three exceptions are explained in [Default settings](#default-settings-issue-354) | fit from the run's `input.param` with `AMICA.from_params_file`, or pass its values ([Reproducing an EEGLAB run](#reproducing-an-eeglab-run)) |
 | 18 | Likelihood decreases in a float32 fit | computes in float64 only; any decrease halves `lrate` (amica15.f90:1056), and a gain below `min_dll` counts toward that stop (:1079) | float64 fits do the same; float32 fits (`dtype=torch.float32`, or MLX) count a decrease only beyond `float32_ll_tol` (8 float32 epsilons, 9.5e-7) times the log-likelihood's magnitude (at least 1), and measure a smaller `min_dll` over several iterations | late in a long fit the gains fall below float32 resolution, and rounding error alone drove `lrate` to its floor or met `min_dll`; [details below](#float32-fits-ignore-decreases-within-rounding-error-issue-362) | `float32_ll_tol=0`, or a float64 fit |
+| 19 | Run log and gradient-norm output | writes a progress line to the console and to `out.txt` (unit 20) every `outstep` iterations (fixed at 1, amica15_header.f90:90), and a per-component `nd` file under `write_nd` | keeps both trajectories in memory for every iteration (`ll_history_`, `nd_history_`, `component_nd_history_`) and shows progress with `verbose`; only the NumPy backend writes an `out.txt`, when given an `outdir` | arrays can be plotted or tested without parsing text, and a fit writes no file the caller did not ask for; [details below](#the-run-log-is-kept-in-memory-issue-314) | none; save the arrays, for example with `numpy.save` |
 
 Rows 1, 2 and 7 arrived with [ADR 0004](https://github.com/sccn/pAMICA/blob/main/.context/decisions/0004-rank-deficient-input-handling.md);
 row 3 with ADR 0003; row 5 with issue #50, extended to the raw backends by issue #306 and to non-finite steps and updates by issue #339; row 8 with issues #60, #240 and #334;
@@ -39,7 +40,8 @@ row 14 with issue #333 (ADR 0006);
 row 15 with issue #335, which also made the NumPy restart window count from 1;
 row 16 with issue #344, which adopted the reference's hard-coded single-precision constants;
 row 17 with issue #354, which made the wrappers take the backends' defaults;
-row 18 with issue #362 (ADR 0009).
+row 18 with issue #362 (ADR 0009);
+row 19 with issue #314.
 
 The A-freeze is the reference's arithmetic, applied as it is (issue #345):
 once `iter >= share_start`, every iteration with `mod(iter, share_iter) <= 5` holds the `A` update,
@@ -352,6 +354,7 @@ so the params-file reader, the degenerate-fit contract, `.pt` `save`/`load`, the
 | Explicit `pcakeep`/`pcadb` | yes | yes | yes | `pcakeep` only; `pcadb` parsed but unused |
 | `min_dll` stop | yes | yes | yes | yes |
 | `min_nd` stop / gradient norm | yes | yes (as `min_grad_norm`) | yes | yes |
+| Per-iteration gradient norm, total and per component | yes (`nd_history`, `component_nd_history`) | yes (same names; `nd` is the same list as `nd_history`) | yes (float32 values) | `out.txt`, and the `nd` file under `write_nd` |
 | `keep_best` best-iterate restore | yes | no | yes | n/a |
 | `n_restarts` best-of-N restarts | yes | yes | yes | n/a |
 | Mutual Information Reduction (MIR) diagnostic | yes | no | yes | n/a |
@@ -1056,6 +1059,36 @@ float64 fits, on PyTorch and NumPy, keep the reference's comparisons and are bit
 Rounding error grows as blocks shrink: at `block_size=128` some steps exceeded the default tolerance.
 `pamica/tests/test_float32_lrate_tolerance.py` checks all of this against the code before the change.
 
+## The run log is kept in memory (issue #314)
+
+At each iteration, the reference prints a line with `lrate`, the log-likelihood, the gradient norm `nd`,
+the extremes of `Dsum` and the timing, and writes the same line to `out.txt` through its unit 20 (amica15.f90:1005-1012;
+the cadence, `outstep`, is compiled in as 1 and no keyword sets it).
+With `write_nd` on, it also writes `nd`, the squared gradient norm of each component at each iteration (:1760, :2398-2401).
+
+The PyTorch, NumPy and MLX backends record the two trajectories at every iteration instead, and a fit needs no option to turn them on:
+
+| Quantity | Reference | Backends | `AMICA` wrapper |
+|---|---|---|---|
+| Log-likelihood | `LL` file, `out.txt` | `ll_history` (NumPy: `ll`) | `ll_history_` |
+| Gradient norm, the value the `min_nd` stop reads | `out.txt` | `nd_history` (NumPy: also `nd`) | `nd_history_` |
+| Squared gradient norm per component, `(n_iters, n_comps)` | `nd` file, under `write_nd` | `component_nd_history` | `component_nd_history_` |
+
+- **How they relate:** `nd_history[t]` is the root mean square of row `t` over the components in use,
+  `sqrt(sum(row) / (n_channels * n_used))`, with the channel count taken after rank reduction.
+- **Reading it:** a component whose column stays high while the others fall is still moving.
+- **Merged components:** one that `share_comps` merged away reads 0, where the reference divides by zero.
+- **`keep_best`:** like the log-likelihood history, both keep the iterations after a restored iterate.
+- **Saving:** `state_dict`, `AMICA.save` and the MLX `.npz` files keep both. A model saved before issue #314 loads without them.
+- **Degenerate fits:** the two wrapper attributes are `None`, as before a fit; the backend object in `model_` keeps the values up to the failure.
+
+`verbose=True` shows live progress, and the NumPy backend still appends its own per-iteration lines to `out.txt` when it has an `outdir`.
+The `lrate`, `Dsum` and timing columns are not recorded, and the EEGLAB export does not write an `nd` file.
+
+Seeded from the same start on the bundled 32-channel sample (one and two models, Newton off),
+PyTorch's and NumPy's per-component values match the binary's `nd` file to a relative 1e-10 at the first iteration and 1e-6 over the first four
+(`pamica/tests/test_per_component_nd.py`, `AMICA_RUN_FORTRAN=1`).
+
 ## Unmapped Fortran keywords
 
 This page's own contract ("anything not on this page is intended to match the
@@ -1101,12 +1134,13 @@ current pamica backend. Restore-reference: none currently exposed; `do_rho`
 would need to become an independent constructor keyword to port this on
 demand.
 
-Two clusters of keywords are neither dead code nor "no pamica equivalent" —
-they are live Fortran features with a real gap, filed rather than silently
+One cluster of keywords is neither dead code nor "no pamica equivalent":
+these are live Fortran features with a real gap, filed rather than silently
 carried:
 
 - **Lifecycle** (checkpoint warm-start `load_*`, `writestep`/`do_history`/
   `histstep` periodic checkpointing on torch/MLX, per-family EM freeze
   toggles, `fix_init`): issue #312.
-- **Diagnostics** (`write_nd`'s per-component gradient trajectory, the
-  per-iteration run log): issue #314.
+
+`write_nd` stays unmapped because it only controls an output file;
+the values it writes are recorded on every fit ([above](#the-run-log-is-kept-in-memory-issue-314)).
