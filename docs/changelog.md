@@ -10,6 +10,15 @@ Each release's section is also its note on the
 
 ### Native binary
 
+**`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**
+It used to set only `OMP_NUM_THREADS`, which the binary overrides with `max_threads` from its `input.param`,
+so every run that did not also pass `max_threads` used 10 threads (issue #358).
+`threads` is now written as `max_threads` too, and the default per-thread `block_size` is split over that count.
+Passing `threads` and `max_threads` with different values, or a `threads` that is not a positive integer, raises a `ValueError`.
+The binary's block is `max_threads * block_size` samples,
+so a run that passes both `threads` and `block_size`, without `max_threads`, now uses a different block and follows a slightly different trajectory;
+pass `max_threads=10` in place of `threads` to keep the earlier behavior.
+
 **The Linux native binaries of the next release run on Red Hat Enterprise Linux 8 and its rebuilds.**
 The 0.4.0 `amica15-linux-x64` and `amica15-linux-arm64` assets were built on the continuous integration (CI) runner's recent distribution and need version 2.38 of the GNU C Library (glibc),
 so `AMICANative` cannot start them on a host with glibc 2.28, as on many compute clusters (issue #370).
