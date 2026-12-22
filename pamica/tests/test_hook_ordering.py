@@ -4,9 +4,9 @@ On iterations where both the extended-Infomax adaptive PDF switch
 (``_choose_pdfs``, ``pdftype=1``) and component sharing
 (``_identify_shared_comps``, ``share_comps=True``) are due, both
 ``AMICATorchNG`` and ``AMICAMLXNG`` run ``_choose_pdfs`` BEFORE
-``_identify_shared_comps``. Because component sharing does not synchronize
-``pdtype`` across merged components, switching first lets a pair that merges
-on the same iteration get independently re-evaluated kurtosis on that pass.
+``_identify_shared_comps``. Switching first evaluates kurtosis on the pre-merge
+W; the reverse order would use the W rebuilt from the merged comp_list, which
+can change the selected families.
 
 ``AMICA_NumPy`` implements only ``pdftype=0`` (it raises ``NotImplementedError``
 for ``pdftype=1``), so it has no adaptive-PDF switch hook to order.
@@ -126,16 +126,6 @@ def test_pdf_switch_before_share_merge(backend: str, sample_eeg: np.ndarray) -> 
     assert events == EXPECTED_EVENTS
     assert model.n_kurt_done == 2
     assert len(model.shared_components()) > 0
-
-
-def test_torch_and_mlx_hook_order_agree(sample_eeg: np.ndarray) -> None:
-    _mlx_class()  # Skip cleanly when MLX / Apple GPU is unavailable.
-    _, torch_events = _run_and_record_hooks("torch", sample_eeg)
-    _, mlx_events = _run_and_record_hooks("mlx", sample_eeg)
-
-    assert torch_events == EXPECTED_EVENTS
-    assert mlx_events == EXPECTED_EVENTS
-    assert torch_events == mlx_events
 
 
 def test_numpy_has_no_adaptive_pdf_switch() -> None:
