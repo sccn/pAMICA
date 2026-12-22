@@ -110,6 +110,13 @@ so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the r
 and it skips the comparison with a warning when it finds neither.
 In a source checkout, `validate_implementations.py` still works with the same options and imports.
 
+**The benchmark scripts seed every run.**
+`benchmarks/reproduce_table1.py` left the Fortran reference's starts to the clock,
+and `benchmarks/benchmark_dimsweep.py` did the same for NumPy and the native binary, so reruns gave different numbers (issue #360).
+Every run now has a fixed seed,
+and both sides of the multi-model ensemble use `invsigmin` 1e-8, where the reference had 0.0.
+The published parity table was measured before this change, so a rerun gives slightly different values.
+
 ### EEGPrep plugin
 
 **EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
