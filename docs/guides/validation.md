@@ -757,7 +757,7 @@ Two models at 32 channels, ms/iteration:
 | 8192 | 20.7 | 39.0 | 43.6 | 55.3 | 441.5 |
 
 MLX is the fastest path at every size, 1.5 to 2.9 times faster than PyTorch float32 on the CPU with one model and 2.1 times with two at the default block size.
-PyTorch on the Apple GPU (MPS) and on the CPU are close to each other here, and [the next section](#block-size-sensitivity) shows how much the MPS timings vary.
+PyTorch on the Apple GPU (MPS) looks level with the CPU in these lowest values, but it is usually slower: [the next section](#block-size-sensitivity) shows its two speeds.
 On the CPU, float32 takes 11 to 21% less time than float64 (`AMICA` runs float64 by default).
 NumPy is the readable reference implementation and is not meant for production runs.
 
@@ -783,11 +783,13 @@ Nearly all of that is reached at the default 8192, beyond which the ranges overl
 A single block of 30504 frames is also a memory-bound extreme, since peak block memory scales with `block_size`, which is why 8192 stays the default.
 The log-likelihood after 40 iterations stays within 6e-6 across all block sizes and backends (-3.43864), so the setting affects speed only.
 
-**PyTorch-MPS timings are the least repeatable.**
+**PyTorch-MPS runs at two speeds.**
+At 8192 a round takes either 20 to 25 ms or 28 to 41 ms, and with a single block it can take as little as 14 ms or as much as 42 ms.
+We have not determined what selects the speed.
+Counting every interleaved round (41 per block size, over three versions of the package),
+MPS was slower than PyTorch float32 on the CPU in 32 at 8192 and in 32 with a single block.
 At 512 its rounds span 184 to 308 ms, and the two sweeps above measured 137 and 298 ms.
-At 8192 its order against PyTorch float32 on the CPU changed between runs:
-slower in the table (32.5 against 24.7 ms), and between 1.4 times slower and 1.4 times faster in the two sweeps.
-Treat the two as about equal at the default block size, and use MLX when speed matters.
+So at the default block size expect MPS to be slower than the CPU most of the time, and use MLX when speed matters.
 
 This table replaces the measurement of 2026-08-23 (issue #216, commit df6b3ad), which the paper quotes:
 
@@ -798,11 +800,11 @@ This table replaces the measurement of 2026-08-23 (issue #216, commit df6b3ad), 
 | 8192 | 11.3 | 30.5 | 21.7 |
 | 30504 | 11.4 | 13.5 | 15.8 |
 
-The MLX and CPU columns are close to the lowest values measured now, and two of the MPS figures did not reproduce:
-the 431 ms at 512, and the 13.5 ms with a single block, where MPS was slower than the CPU in every new run.
-The package of that commit, timed with today's software, gives the same MPS spread
-(median 231 ms, 138 to 289, at 512; 26 ms, 18 to 42, with a single block; `.context/issue-361/raw/block_size_spread_df6b3ad.json`),
-so the difference lies in the machine's state or its software and pamica's own changes do not explain it.
+The MLX and CPU columns are close to the lowest values measured now.
+So is the MPS value with a single block, which is its faster speed (14.1 ms now).
+The 431 ms at 512 did not reproduce.
+Timed in alternation on today's software, the package of that commit, the one measured here and a later one (47a4587) show the same spread
+(`.context/issue-361/raw/package_alternation.json`), so changes in pamica do not explain the difference.
 
 Since the optimum moves with host, device and data, `do_opt_block` (issue #232, off by default) can
 search for it instead: it times candidate sizes on your actual data at the start of `fit` and keeps

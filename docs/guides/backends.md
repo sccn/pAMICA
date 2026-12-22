@@ -157,8 +157,8 @@ to stop it once the likelihood is flat to float32 precision, pass a larger `min_
 - On **Apple Silicon**, the **MLX backend is the fastest path**.
   On the bundled sample at the default `block_size=8192` it takes 5 to 14 ms/iteration from 8 to 32 channels,
   against 14 to 22 ms for PyTorch float32 on the CPU and 16 to 28 ms for float64.
-  **PyTorch-MPS** is about as fast as the CPU there (14 to 26 ms), its timings vary most from run to run,
-  and at `block_size=512` it took 137 to 308 ms at 32 channels, against 140 to 157 ms on the CPU,
+  **PyTorch-MPS** runs at two speeds there, 20 to 25 or 28 to 41 ms at 32 channels, and is slower than the CPU most of the time;
+  at `block_size=512` it took 137 to 308 ms, against 140 to 157 ms on the CPU,
   so prefer MLX over `device="mps"`.
   See [the bundled-sample timings](validation.md#bundled-sample-every-apple-silicon-backend) and [Block-size sensitivity](validation.md#block-size-sensitivity).
 - On **NVIDIA**, CUDA float64 is the bit-safe path (~4.5x over a 16-thread CPU, warmed).

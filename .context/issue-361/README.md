@@ -14,6 +14,7 @@ The results are written up in `docs/guides/validation.md`; its tables come from 
 | `benchmarks/reproduce_table1.py --tier bundled --skip-single-model --threads 1 --native-version v0.3.3` | the multi-model ensemble with the seeded reference and matched `invsigmin` | `raw/table1_seeded_multi/` |
 | `backend_timing.py` | ms per iteration and log-likelihood of every Apple Silicon backend, run twice | `raw/backend_timing.json`, `raw/backend_timing_repeat.json` |
 | `block_size_spread.py` | the same by `block_size`, backends interleaved, every round kept; also with the package at df6b3ad | `raw/block_size_spread.json`, `raw/block_size_spread_df6b3ad.json` |
+| `block_size_spread.py`, run in turn with the packages at df6b3ad, 4d69a98 and 47a4587 (`--package`) | whether pamica's changes moved the timings (they did not) | `raw/package_alternation.json` |
 | `.context/issue-351/share_comps_counts.py` | ADR 0007's end-to-end and early-scan counts | `raw/share_comps_counts.json` |
 | `.context/issue-351/precision_agreement.py` | MLX against PyTorch float64 at the harness settings | `raw/precision_agreement.json` |
 
