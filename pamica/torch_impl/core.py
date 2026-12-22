@@ -2442,9 +2442,11 @@ class AMICATorchNG:
         ``restart_stop_reasons_``. The winner is named in one INFO log line.
 
         A restart that ends degenerate (any stop in
-        ``_DEGENERATE_STOP_REASONS``, including ``"restart_error"`` for a
-        restart that raised) is excluded from selection but recorded. If *every* restart is degenerate the model
-        is left holding the last one, so issue #50's degenerate-fit contract
+        ``_DEGENERATE_STOP_REASONS``, including ``"rejection_exhausted"`` for a
+        restart whose outlier rejection left no samples and ``"restart_error"``
+        for one that raised otherwise) is excluded from selection but recorded.
+        If *every* restart is degenerate the model is left holding the last one,
+        so issue #50's degenerate-fit contract
         applies exactly as it does to a single degenerate fit.
         """
         seeds = self._restart_seeds
@@ -2485,19 +2487,21 @@ class AMICATorchNG:
             self.seed = seed
             try:
                 self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
-            except RuntimeError as exc:
+            except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # A truly singular A makes torch.linalg.inv raise
                 # torch.linalg.LinAlgError (a RuntimeError) instead of producing
                 # the non-finite likelihood the in-loop guard catches. Letting
                 # that propagate would throw away the restarts that already
                 # succeeded -- the precise opposite of what best-of-N is for --
                 # so the failure is recorded as a degenerate restart and the
-                # search moves to the next seed. Deliberately narrow: only
-                # RuntimeError (which covers every torch numerical failure,
-                # LinAlgError included). A ValueError from the argument checks at
-                # the top of _fit_once is a caller mistake, not a bad basin, and
-                # still propagates on the first restart.
-                self.stop_reason = restarts.ERROR_STOP_REASON
+                # search moves to the next seed. Outlier rejection that leaves no
+                # samples is trajectory-dependent and handled the same way (issue
+                # #319). Deliberately narrow: only RuntimeError (which covers
+                # every torch numerical failure, LinAlgError included) and that
+                # one ValueError subclass. Any other ValueError, such as the
+                # argument checks at the top of _fit_once, is a caller mistake,
+                # not a bad basin, and still propagates on the first restart.
+                self.stop_reason = restarts.failure_stop_reason(exc)
                 self.final_ll_ = float("nan")
                 # The crash can land before _fit_once resets the LLt arrays, in
                 # which case they still describe an EARLIER restart's E-step.
@@ -3236,6 +3240,11 @@ class AMICATorchNG:
         keep = ll_vec >= (mean - self.rejsig * std)
 
         if not bool(keep.any()):
+            # This iteration's update has already been applied, so a caller that
+            # catches the error must not find a healthy stop_reason, or the
+            # likelihood of an earlier fit (issue #319).
+            self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
+            self.final_ll_ = float("nan")
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it is
             # always kept; the only way every sample is dropped is a non-finite
@@ -3247,14 +3256,15 @@ class AMICATorchNG:
             # callers of _reject_outliers and is defense in depth.
             n_bad = int((~torch.isfinite(ll_vec)).sum())
             if n_bad:
-                raise ValueError(
+                raise restarts.RejectionExhaustedError(
                     f"{n_bad} of {ll_vec.numel()} samples have a non-finite "
                     "log-likelihood; this indicates numerical instability "
                     "upstream (singular W / overflow), not a rejsig "
                     "miscalibration. Check for rank-deficient or "
                     "average-referenced data, or reduce the learning rate."
                 )
-            raise ValueError(  # defensive: unreachable for finite LL, rejsig>0
+            # Defensive: unreachable for finite LL, rejsig>0.
+            raise restarts.RejectionExhaustedError(
                 f"Outlier rejection removed all {good.numel()} samples "
                 f"(rejsig={self.rejsig} too aggressive for this data)."
             )
@@ -4044,9 +4054,10 @@ class AMICATorchNG:
 
     # Stop reasons that mark a fit as degenerate: a non-finite log-likelihood
     # ("nan_ll"/"singular_ll"), a non-finite update direction ("nan_direction"),
-    # non-finite parameters after an update ("nan_params"), or -- only reachable
-    # under best-of-N restarts, issue #198 -- a fit that raised before it could
-    # finish. Such a model yields NaN sources or was never fitted to the end, so
+    # non-finite parameters after an update ("nan_params"), a fit that raised
+    # before it could finish (issue #198), or outlier rejection that left no
+    # samples (issue #319). Such a model yields NaN sources or was never fitted
+    # to the end, so
     # state_dict() refuses to persist it rather than let it round-trip silently
     # (silent-failure review, PR #44). The same set as AMICAMLXNG's.
     _DEGENERATE_STOP_REASONS = (
@@ -4055,6 +4066,7 @@ class AMICATorchNG:
         "nan_direction",
         "nan_params",
         restarts.ERROR_STOP_REASON,
+        restarts.REJECTION_EXHAUSTED_STOP_REASON,
     )
     # What fit()'s post-update guard checks, in the order AMICAMLXNG's guard
     # names them (it adds its cached log-determinant of W).

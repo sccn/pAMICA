@@ -1415,22 +1415,24 @@ class AMICA:
             crashed = False
             try:
                 self._fit_once()
-            except np.linalg.LinAlgError as exc:
+            except (np.linalg.LinAlgError, restarts.RejectionExhaustedError) as exc:
                 # A truly singular A makes get_unmixing_matrices raise
                 # numpy.linalg.LinAlgError instead of producing the non-finite
                 # likelihood the loop guards catch. Letting it propagate would
                 # throw away the restarts that already succeeded, so record it
-                # as a degenerate restart and continue. Deliberately narrow:
-                # LinAlgError specifically, NOT ValueError at large (its base
-                # class) and NOT RuntimeError (this backend's numeric fit path
-                # has no RuntimeError-raising failure; torch/MLX catch it in
-                # their loops because their linalg fails that way), so a
-                # caller or programming mistake still propagates.
+                # as a degenerate restart and continue. Outlier rejection that
+                # leaves no samples is trajectory-dependent and handled the same
+                # way (issue #319). Deliberately narrow: those two types
+                # specifically, NOT ValueError at large (their base class) and
+                # NOT RuntimeError (this backend's numeric fit path has no
+                # RuntimeError-raising failure; torch/MLX catch it in their
+                # loops because their linalg fails that way), so a caller or
+                # programming mistake still propagates.
                 # ``converged`` is this backend's degeneracy verdict and
                 # _fit_once never got to set it, so set it here.
                 crashed = True
                 self.converged = False
-                self.stop_reason = restarts.ERROR_STOP_REASON
+                self.stop_reason = restarts.failure_stop_reason(exc)
                 self.logger.warning(
                     restarts.error_message(index, len(seeds), seed, exc)
                 )
@@ -1628,8 +1630,9 @@ class AMICA:
     # vocabulary: a non-finite likelihood (the PyTorch/MLX "nan_ll" and
     # "singular_ll"), a non-finite update direction ("nan_direction"),
     # non-finite parameters after an update ("nan_params", followed by ": " and
-    # the offenders' names, as the exit check's reason is), and a restart that
-    # raised. fit() reports converged=False for each (_is_degenerate_stop).
+    # the offenders' names, as the exit check's reason is), a restart that
+    # raised, and outlier rejection that left no samples (issue #319). fit()
+    # reports converged=False for each (_is_degenerate_stop).
     _NONFINITE_LL_REASON = "Non-finite likelihood (NaN/-inf) encountered"
     _NONFINITE_DIRECTION_REASON = "Non-finite update direction (NaN/inf) encountered"
     _NONFINITE_PARAMS_REASON = "Non-finite parameters after an update"
@@ -1638,6 +1641,7 @@ class AMICA:
         _NONFINITE_DIRECTION_REASON,
         _NONFINITE_PARAMS_REASON,
         restarts.ERROR_STOP_REASON,
+        restarts.REJECTION_EXHAUSTED_STOP_REASON,
     )
 
     # What the post-update guard checks, in the order AMICAMLXNG's guard names
@@ -3158,6 +3162,14 @@ class AMICA:
                 ):
                     self._reject_outliers()
                     self.numrej += 1
+        except restarts.RejectionExhaustedError:
+            # This iteration's update has already been applied, so a caller that
+            # catches the error must not find a healthy outcome, including one
+            # left by an earlier fit (issue #319). The finally block below
+            # records the reason.
+            self.converged = False
+            convergence_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
+            raise
         finally:
             # Close the progress bar if using tqdm
             if use_tqdm_progress:
@@ -3328,6 +3340,11 @@ class AMICA:
         keep = ll_vec >= (mean - self.rejsig * std)
 
         if not bool(keep.any()):
+            # As on the other backends, a caller that catches the error must not
+            # find a healthy outcome (issue #319). Inside a fit, _optimize's
+            # except block repeats the reason so its finally block keeps it.
+            self.converged = False
+            self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it is
             # always kept; the only way every sample is dropped is a non-finite
@@ -3339,14 +3356,15 @@ class AMICA:
             # callers of _reject_outliers and is defense in depth.
             n_bad = int(np.count_nonzero(~np.isfinite(ll_vec)))
             if n_bad:
-                raise ValueError(
+                raise restarts.RejectionExhaustedError(
                     f"{n_bad} of {ll_vec.size} samples have a non-finite "
                     "log-likelihood; this indicates numerical instability "
                     "upstream (singular W / overflow), not a rejsig "
                     "miscalibration. Check for rank-deficient or "
                     "average-referenced data, or reduce the learning rate."
                 )
-            raise ValueError(  # defensive: unreachable for finite LL, rejsig>0
+            # Defensive: unreachable for finite LL, rejsig>0.
+            raise restarts.RejectionExhaustedError(
                 f"Outlier rejection removed all {self.good_idx.size} samples "
                 f"(rejsig={self.rejsig} too aggressive for this data)."
             )

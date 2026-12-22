@@ -928,6 +928,8 @@ Practical notes:
   worked: the failure is recorded as `stop_reason="restart_error"` (degenerate,
   so excluded from selection, and refused by the same contract if every restart
   hits it), logged with the exception type and message, and the next seed runs.
+  Outlier rejection that leaves a restart with no samples is handled the same
+  way and recorded as `"rejection_exhausted"` (issue #319).
   Only the multi-restart path catches — `n_restarts=1` still raises exactly as
   it did before this feature existed, because bit-identity includes error
   behavior.
