@@ -137,3 +137,16 @@ def test_unusable_table_raises(tmp_path, old, new, message):
     paper = _edited_paper(tmp_path, old, new)
     with pytest.raises(ValueError, match=message):
         table1.load_paper_table1(paper)
+
+
+def test_main_rejects_a_bad_table_before_any_side_effect(tmp_path, monkeypatch):
+    """The table is read before the output directory and the binary: with the
+    order reversed, the missing binary would raise ``FileNotFoundError``."""
+    paper = _edited_paper(tmp_path, "| Amari distance (bundled) |", "| Amari index |")
+    monkeypatch.setattr(table1, "PAPER_MD", paper)
+    out_dir = tmp_path / "out"
+    with pytest.raises(ValueError, match="no result for"):
+        table1.main(
+            ["--out-dir", str(out_dir), "--fortran-binary", str(tmp_path / "absent")]
+        )
+    assert not out_dir.exists()

@@ -968,10 +968,12 @@ def load_bundled_data() -> tuple[np.ndarray, dict]:
 
 
 def run_bundled_tier(
-    args: argparse.Namespace, device: torch.device, binary: Path
+    args: argparse.Namespace,
+    device: torch.device,
+    binary: Path,
+    paper: dict[RowKey, str],
 ) -> dict:
     print("\n### bundled tier ###")
-    paper = load_paper_table1()  # before the fits: a bad table fails here
     t_start = time.perf_counter()
     data, _params = load_bundled_data()
     nw, field = data.shape
@@ -1027,10 +1029,12 @@ def run_bundled_tier(
 
 
 def run_external_tier(
-    args: argparse.Namespace, device: torch.device, binary: Path
+    args: argparse.Namespace,
+    device: torch.device,
+    binary: Path,
+    paper: dict[RowKey, str],
 ) -> dict:
     print("\n### external tier ###")
-    paper = load_paper_table1()  # before the fits: a bad table fails here
     t_start = time.perf_counter()
     data = np.load(args.data).astype(np.float64)
     nw, field = data.shape
@@ -1153,6 +1157,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    # First, so a bad table fails before any directory, download or fit.
+    paper = load_paper_table1()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     print(
@@ -1172,9 +1178,9 @@ def main(argv: list[str] | None = None) -> int:
 
     report: dict[str, dict] = {}
     if args.tier in ("bundled", "both"):
-        report["bundled"] = run_bundled_tier(args, device, binary)
+        report["bundled"] = run_bundled_tier(args, device, binary, paper)
     if args.tier in ("external", "both"):
-        report["external"] = run_external_tier(args, device, binary)
+        report["external"] = run_external_tier(args, device, binary, paper)
 
     report_path = args.out_dir / "report.json"
     with open(report_path, "w") as f:
