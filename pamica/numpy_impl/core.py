@@ -132,6 +132,7 @@ class _UpdateStep(NamedTuple):
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
     nd: float  # the weight-gradient norm ndtmpsum
+    component_nd: np.ndarray  # (n_comps,), squared norm of each row of dAk
 
 
 # Data-location keys: not AMICA hyperparameters, so they are excluded from
@@ -976,7 +977,10 @@ class AMICA:
         # ordering (Fortran identify_shared_comps runs after the iteration's
         # LL accumulation, amica15.f90:1856-1858), so it is documented behavior,
         # not a bug (issue #269).
-        self.nd = []  # Gradient norm history
+        self.nd = []  # Gradient norm history (Fortran ndtmpsum)
+        # Its per-component squared norms (Fortran nd(iter,:)), one row per entry
+        # of self.nd, read through component_nd_history (issue #314).
+        self._component_nd: List[np.ndarray] = []
 
         # Initialize Newton optimization parameters
         self.sigma2: Optional[np.ndarray] = None
@@ -1395,6 +1399,28 @@ class AMICA:
 
         return self
 
+    @property
+    def nd_history(self) -> List[float]:
+        """``self.nd`` under the PyTorch and MLX backends' name (issue #314)."""
+        return self.nd
+
+    @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (data_dim * n_used))``; a component
+        ``share_comps`` merged away reads 0.
+        """
+        if not self._component_nd:
+            return np.empty((0, max(self.num_comps, 0)))
+        return np.stack(self._component_nd)
+
     def _returned_ll(self) -> float:
         """Log-likelihood of the model this fit returns -- ``AMICATorchNG``'s
         ``final_ll_`` on this backend (see the ``self.ll`` comment in
@@ -1538,6 +1564,7 @@ class AMICA:
         self.iter = 0
         self.ll = []
         self.nd = []
+        self._component_nd = []
         self.converged = False
         self.stop_reason = None
 
@@ -1614,7 +1641,8 @@ class AMICA:
         "A", "W", "c", "mu", "alpha", "beta", "rho", "gm", "comp_list",
         "comp_used", "sigma2", "lambda_", "kappa",
         # ... the per-fit trajectory, counters and outcome ...
-        "iter", "ll", "nd", "converged", "stop_reason", "numrej", "numrestarts",
+        "iter", "ll", "nd", "_component_nd",
+        "converged", "stop_reason", "numrej", "numrestarts",
         "good_idx", "num_good_samples", "_last_ll_samples", "_llt_logv", "_llt_ll",
         # ... the ratcheted learning-rate ceilings (this backend anneals lrate0
         # and newtrate in place), the tuned block size, and the seed/RNG the
@@ -1954,6 +1982,7 @@ class AMICA:
         self.rholrate = self.rholrate0
         self.ll = []
         self.nd = []
+        self._component_nd = []
 
     def _update_unmixing_matrices(self):
         """Update unmixing matrices from mixing matrix."""
@@ -2588,7 +2617,12 @@ class AMICA:
             np.sqrt(np.sum(dAk[used, :] ** 2) / (self.data_dim * int(used.sum())))
         )
 
-        return _UpdateStep(dAk, newton_active, no_newt, nd_value)
+        # The per-component terms of that sum (Fortran ``nd(iter,:)``, issue #314).
+        # nd_value keeps its own reduction, so the min_nd stop reads the same bits
+        # as before. A merged-away component's row of dAk is 0.
+        component_nd = np.sum(dAk**2, axis=1)
+
+        return _UpdateStep(dAk, newton_active, no_newt, nd_value, component_nd)
 
     def _update_parameters(self, updates: Dict, step: Optional[_UpdateStep] = None):
         """
@@ -3000,6 +3034,7 @@ class AMICA:
                 step = self._update_direction(updates)
                 self.ll.append(ll)
                 self.nd.append(step.nd)
+                self._component_nd.append(step.component_nd)
 
                 # A non-finite step or norm would pass both gradient-norm checks
                 # (NaN <= min_nd is False) and then be applied, so stop on it
@@ -3420,9 +3455,9 @@ class AMICA:
         """
         # A is written in the reference's layout, as the binary writes it
         # (loadmodout derives A from W and S instead); load_results reads it
-        # back for the viz helpers. The Fortran 'nd' file (per-component
-        # weight-change history) is a different quantity from pamica's scalar
-        # self.nd, so it is not emitted (loadmodout treats 'nd' as optional).
+        # back for the viz helpers. The Fortran 'nd' file (write_nd, off by
+        # default there) is not emitted; component_nd_history holds its values
+        # (issue #314), and loadmodout treats 'nd' as optional.
         from .load import write_amicaout
 
         # Raises rather than asserts: ``assert`` is stripped under ``python -O``.
