@@ -2950,13 +2950,15 @@ class AMICAMLXNG:
         X_t = self._preprocess(X)
         n_total = X_t.shape[1]
         self._initialize_parameters()
-        if init_state is not None:
-            self._apply_init_state(init_state)
+        # Cleared before the warm start, so that a refused init_state does not
+        # leave an earlier fit's record beside the new, untrained parameters.
         self.ll_history = []
         self.nd_history = []
         self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.stop_reason = "max_iter"
         self.good_idx = mx.arange(n_total) if self.do_reject else None
 

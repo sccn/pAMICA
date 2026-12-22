@@ -2948,14 +2948,16 @@ class AMICATorchNG:
         n_total = X_t.shape[1]
 
         self._initialize_parameters()
-        if init_state is not None:
-            self._apply_init_state(init_state)
+        # Cleared before the warm start, so that a refused init_state does not
+        # leave an earlier fit's record beside the new, untrained parameters.
         self.ll_history = []
         self.nd_history = []
         self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
         self.n_newton_fallbacks = 0
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.stop_reason = "max_iter"
         self.good_idx = (
             torch.arange(n_total, device=self.device) if self.do_reject else None
