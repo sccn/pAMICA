@@ -80,6 +80,17 @@ so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the r
 and it skips the comparison with a warning when it finds neither.
 In a source checkout, `validate_implementations.py` still works with the same options and imports.
 
+### EEGPrep plugin
+
+**EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
+The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary on the PyTorch or MLX backend
+and returns a copy with the ICA fields filled, components in EEGLAB's variance order,
+and the fit record with every model's parameters in `EEG["etc"]["amica"]`.
+`icaact` is left empty for EEGPrep's `eeg_checkset`, which computes it and scales the components.
+In EEGPrep it is **Tools > Decompose data by AMICA (pAMICA)**; in a script, import it from `pamica.eegprep_plugin`.
+pamica does not depend on EEGPrep, and existing code needs no change.
+The [EEGLAB guide](guides/eeglab.md#running-pamica-from-eegprep) lists the fields.
+
 ### Performance
 
 **Outlier rejection on the PyTorch backend no longer scores the data a second time.**

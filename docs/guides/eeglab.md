@@ -89,6 +89,41 @@ back-projected variance (IC1 has the highest), derives the sensor-space mixing
 `A = pinv(W * S)`, and normalizes each map to unit norm. Because pamica writes
 the same format, the components you get in EEGLAB match a native AMICA run.
 
+## Running pamica from EEGPrep
+
+[EEGPrep](https://eegprep.org/) is the Python counterpart of EEGLAB, and pamica is one of its plugins (issue #385).
+With both packages installed in one environment, EEGPrep's plugin manager lists pAMICA
+and adds **Tools > Decompose data by AMICA (pAMICA)**, which runs the defaults on the current dataset.
+pamica does not depend on EEGPrep: it ships a manifest that EEGPrep reads without importing pamica.
+
+The same function works from a script, on any EEGLAB-style `EEG` dictionary:
+
+```python
+from pamica.eegprep_plugin import pop_runamica   # or eegprep.pop_runamica
+
+EEG = pop_runamica(EEG, max_iter=500, do_newton=True, seed=1)
+```
+
+It accepts continuous `(n_channels, n_samples)` and epoched `(n_channels, n_times, n_trials)` data
+and returns a copy of the dataset with these fields:
+
+| Field | Contents |
+| --- | --- |
+| `icasphere` | sphering matrix `S` |
+| `icaweights` | unmixing weights `W` (post-sphering), one component per row, highest back-projected variance first |
+| `icawinv` | scalp maps, `pinv(W * S)` |
+| `icachansind` | channel indices, counted from 0 as EEGPrep does |
+| `icaact` | empty, for `eeg_checkset` to compute |
+| `etc["amica"]` | backend, log-likelihood, stop reason, and the parameters of every model |
+
+EEGPrep runs `eeg_checkset` when it stores a dataset.
+That scales the components so that each map has a root-mean-square (RMS) value of 1, and computes `icaact`.
+In a script, call `EEG = eegprep.eeg_checkset(EEG)` for the same result.
+The parameters in `etc["amica"]`, including its own copy of `W`, keep the scale of the fit.
+With `n_models > 1`, the ICA fields hold the most probable model,
+and `etc["amica"]` holds all of them, sorted by probability.
+`EEG, command = pop_runamica(EEG, return_com=True)` also returns the call for the dataset history.
+
 ## Variance ordering in Python
 
 To get the EEGLAB display order without a disk round-trip, use `variance_order`,
