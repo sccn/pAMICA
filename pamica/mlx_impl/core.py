@@ -588,10 +588,8 @@ class AMICAMLXNG:
         outlier on the ``rejstart``/``rejint``/``maxrej`` schedule (Fortran
         ``reject_data``, amica15.f90:2380-2464). The rejection statistic is
         read FROM the LLt stash (``_llt_ll``, issue #157) rather than a
-        second forward pass over the good set -- the NumPy backend's design,
-        pre-empting AMICATorchNG's own open follow-up (issue #298) to drop
-        its separate ``_sample_ll`` pass; the statistic is mathematically
-        identical either way. OFF by default, so a default fit is unaffected.
+        second forward pass over the good set, as on the NumPy and PyTorch
+        backends. OFF by default, so a default fit is unaffected.
     ``rejsig`` (3.0)
         Reject a sample when its log-likelihood is below ``mean - rejsig *
         std`` (population std) over the current good set.
@@ -3050,15 +3048,11 @@ class AMICAMLXNG:
             #
             # DESIGN DECISION (epic #278 Phase 3/#289): the statistic is read
             # FROM the stash just written above (self._llt_ll indexed by
-            # good_idx), the NumPy backend's design (numpy_impl/core.py's
-            # _last_ll_samples), rather than AMICATorchNG's extra
-            # _sample_ll forward pass over the good set -- which open issue
-            # #298 records as the pass to eliminate there. The statistic is
-            # mathematically identical either way (both read the same
-            # per-sample logsumexp); this backend simply never pays for the
-            # second pass in the first place. Fancy-indexed straight out of
-            # the mx stash, so no host round-trip is needed to decide whether
-            # to reject.
+            # good_idx), as the NumPy backend (numpy_impl/core.py's
+            # _last_ll_samples) and AMICATorchNG (issue #298) do, so a
+            # rejection needs no second forward pass over the good set.
+            # Fancy-indexed straight out of the mx stash, so no host round-trip
+            # is needed to decide whether to reject.
             will_reject = schedule.rejection_due(
                 self.do_reject, it, self.rejstart, self.rejint, self.numrej, self.maxrej
             )

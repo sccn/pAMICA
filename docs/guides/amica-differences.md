@@ -718,29 +718,22 @@ If you want the log-likelihood of the parameters actually written, compute it:
 (the MLX accessor was ported in epic #278 Phase 3, #289 -- see
 `pamica/tests/mlx_tests/test_mlx_scoring.py`).
 
-## MLX's rejection statistic reads the LLt stash, not a second forward pass (issue #298)
+## The rejection statistic comes from the LLt stash on every backend (issue #298)
 
-`do_reject` needs one thing `AMICATorchNG`'s LLt stash does not otherwise
-provide: the per-sample log-likelihood of the CURRENT good set, at the exact
-point in the loop the reject schedule fires. `AMICATorchNG` gets this with a
-dedicated `_sample_ll` call -- a second forward pass over the good set,
-separate from the E-step that already computed (and stashed) the same
-quantity moments earlier. Issue #298 tracks removing that redundant pass on
-PyTorch.
+`do_reject` thresholds the per-sample log-likelihood of the current good set,
+as the E-step computed it before that iteration's parameter update.
+The reference's `reject_data` reads it from the `loglik` array its E-step filled
+(amica15.f90:1406-1411, 2231),
+and all three array backends do the same with the stash that `LLt` is written from:
+PyTorch and MLX index `_llt_ll` with `good_idx`, and NumPy keeps the same selection as `_last_ll_samples`.
+A rejection pass therefore costs no forward pass of its own on any of them.
 
-The MLX backend (epic #278 Phase 3, #289) never had that redundancy to begin
-with: it reads the rejection statistic straight out of `_llt_ll` (indexed by
-`good_idx`), the same stash `write_amica_output`'s `LLt` file is built from --
-the NumPy backend's design (`numpy_impl/core.py`'s `_last_ll_samples`,
-likewise read from its own stash), applied to MLX ahead of PyTorch. This is a
-**design decision, not a numeric one**: the two statistics are mathematically
-identical (both are the E-step's own `logsumexp` per sample), so MLX and
-PyTorch reject the same samples from the same data/config/seed
-(`pamica/tests/test_mlx_reject_cross_backend.py::test_reject_same_sample_set_across_backends`
-pins this). The difference is purely which backend pays for a second pass over
-the good set and which does not -- a WORK divergence, matching the
-`do_choose_pdfs`-adjacent `drho_n`/lgamma-table WORK divergences already
-documented above, not a correctness one.
+Through pamica 0.4.0 the PyTorch backend scored the good set a second time to get these values.
+Reading them from the stash (issue #298) left its fits bit-identical on the bundled sample,
+which `pamica/tests/torch_tests/test_do_reject_stash.py` pins for one and two models.
+MLX computes the statistic in float32, so its decisions match PyTorch's
+except for samples within float32 rounding of the threshold
+(`test_reject_decisions_agree_up_to_float32_rounding` in `pamica/tests/test_mlx_reject_cross_backend.py`).
 
 ## Explicit dimensionality reduction: `pcakeep` and `pcadb` (issue #323)
 

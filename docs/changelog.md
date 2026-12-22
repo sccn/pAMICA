@@ -56,6 +56,16 @@ The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pami
 To keep a comparison on one binary across releases, pin `version`.
 A `latest/` directory left by an earlier version is used only when no tagged binary is cached and either that fallback or `download=False` applies, and can be deleted.
 
+### Performance
+
+**Outlier rejection on the PyTorch backend no longer scores the data a second time.**
+With `do_reject=True`, each rejection pass ran an extra forward pass over the retained samples
+to compute the log-likelihoods it thresholds.
+It now reads the values that iteration's expectation step stored, as the NumPy and MLX backends already do (issue #298).
+On the bundled sample EEG data, with one and two models, the rejected samples, the log-likelihood trajectory
+and the fitted parameters are bit-identical to before (up to 20 iterations with five rejection passes;
+float64 on the CPU, float32 on the CPU and an Apple GPU).
+
 ### Persistence and exports
 
 **Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**
