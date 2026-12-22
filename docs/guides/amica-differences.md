@@ -355,7 +355,7 @@ so the params-file reader, the degenerate-fit contract, `.pt` `save`/`load`, the
 | `keep_best` best-iterate restore | yes | no | yes | n/a |
 | `n_restarts` best-of-N restarts | yes | yes | yes | n/a |
 | Mutual Information Reduction (MIR) diagnostic | yes | no | yes | n/a |
-| `variance_order` (EEGLAB component order) | yes | no (issue #317) | yes | applied by `loadmodout15` on load |
+| `variance_order` (EEGLAB component order) | yes | yes | yes | applied by `loadmodout15` on load |
 | Per-sample scoring (`model_loglik`/`model_probability`) | yes | no | yes | n/a |
 | Through the `AMICA` and `AMICAICA` wrappers | yes (`backend="torch"`, the default) | no, used directly | yes (`backend="mlx"`) | no, used directly as `AMICANative` |
 | Persistence | `state_dict`, `AMICA.save` `.pt` + EEGLAB `amicaout` export | EEGLAB `amicaout` | `state_dict`/`.npz` `save`-`load`, `AMICA.save` `.pt` + EEGLAB `amicaout` export | EEGLAB `amicaout` |

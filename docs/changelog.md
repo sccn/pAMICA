@@ -8,6 +8,15 @@ Each release's section is also its note on the
 
 ## Unreleased
 
+!!! warning "Default results change for float32 fits and do_sphere=False"
+    Two changes alter results without any change to your code.
+    A float32 fit, on MLX or with `dtype=torch.float32`, no longer stops early on float32 rounding error (issue #362, pull request #394).
+    A long fit can therefore run more iterations and end at a different log-likelihood; `float32_ll_tol=0` restores the earlier stopping rule.
+    A fit with `do_sphere=False` now divides each channel by its standard deviation on the PyTorch, NumPy and MLX backends (issue #328, pull request #393).
+    Refit such a model before comparing it with earlier results.
+    The float32 change leaves float64 fits bit-identical, and the `do_sphere` change leaves sphered fits, the default, unchanged.
+    The details are under [float32 fits](#float32-fits) and [Fitting follows the reference](#fitting-follows-the-reference).
+
 ### Fitting follows the reference
 
 **Behavior change: `do_sphere=False` now divides each channel by its standard deviation, on the PyTorch, NumPy and MLX backends.**
@@ -44,7 +53,7 @@ The [differences guide](guides/amica-differences.md#float32-fits-ignore-decrease
 It used to set only `OMP_NUM_THREADS`, which the binary overrides with `max_threads` from its `input.param`,
 so every run that did not also pass `max_threads` used 10 threads (issue #358).
 `threads` is now written as `max_threads` too, and the default per-thread `block_size` is split over that count.
-Passing `threads` and `max_threads` with different values, or a `threads` that is not a positive integer, raises a `ValueError`.
+Passing `threads` and `max_threads` with different values raises a `ValueError`, and so does a `threads` or `max_threads` that is not a positive integer, such as `0` or `-1`; decimal text such as `"4"` counts as an integer for `max_threads` only.
 The binary's block is `max_threads * block_size` samples,
 so a run that passes both `threads` and `block_size`, without `max_threads`, now uses a different block and follows a slightly different trajectory;
 pass `max_threads=10` in place of `threads` to keep the earlier behavior.
@@ -54,7 +63,7 @@ The binary's `block_size` is per thread, and above `n_samples // max_threads` th
 `fit` now raises a `ValueError` naming the largest valid value before it starts the binary;
 it used to report a degenerate fit after the run.
 Lower `block_size` or the thread count if you see it.
-`validate_implementations.py` lowers the reference run's `block_size` to that limit with a warning,
+`python -m pamica.validate` (or `validate_implementations.py` in a source checkout) lowers the reference run's `block_size` to that limit with a warning,
 and it treats a reference run that ends with a log-likelihood of 0, a non-finite one or none as failed.
 The [validation guide](guides/validation.md#running-it-per-backend) explains how the binary's `block_size` relates to pamica's.
 
@@ -120,8 +129,8 @@ The published parity table was measured before this change, so a rerun gives sli
 ### EEGPrep plugin
 
 **EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
-The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary on the PyTorch or MLX backend
-and returns a copy with the ICA fields filled, components in EEGLAB's variance order,
+The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary with Adaptive Mixture Independent Component Analysis (AMICA) on the PyTorch or MLX backend,
+and returns a copy with the Independent Component Analysis (ICA) fields filled, components in EEGLAB's variance order,
 and the fit record with every model's parameters in `EEG["etc"]["amica"]`.
 `icaact` is left empty for EEGPrep's `eeg_checkset`, which computes it and scales the components.
 In EEGPrep it is **Tools > Decompose data by AMICA (pAMICA)**; in a script, import it from `pamica.eegprep_plugin`.
@@ -149,18 +158,18 @@ Fitted parameters and `transform` output of saved models were never affected.
 A file saved by an earlier version still loads, with the shifted range;
 to repeat its original search, construct a new model with `restart_seeds` set to the loaded model's `restart_seeds_`.
 
-### Documentation
-
-**The Berkeley Software Distribution (BSD) 2-Clause notice for the Adaptive Mixture Independent Component Analysis (AMICA) reference code is now reproduced where its sources and release binaries are documented.**
-The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
-`THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
-
 ### NumPy backend
 
 **`AMICA_NumPy` now has `variance_order()`, the EEGLAB back-projected-variance component order that the PyTorch and MLX backends already had (issue #317).**
 It takes the same `model_idx` and `return_svar` arguments, and it refuses an unfitted or degenerate model the way the other backends do.
 On the bundled sample EEG (4096 samples, 10 iterations, one and two models), it returns the same order and the same variances, to round-off, as `AMICATorchNG` from the same fitted parameters, and the same order as `AMICAMLXNG` where MLX runs on an Apple GPU.
 Existing code needs no change.
+
+### Documentation
+
+**The Berkeley Software Distribution (BSD) 2-Clause notice for the AMICA reference code is now reproduced where its sources and release binaries are documented.**
+The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
+`THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
 
 ## 0.4.0 - 2026-09-24
 
