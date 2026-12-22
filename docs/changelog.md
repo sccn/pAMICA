@@ -19,6 +19,15 @@ The binary's block is `max_threads * block_size` samples,
 so a run that passes both `threads` and `block_size`, without `max_threads`, now uses a different block and follows a slightly different trajectory;
 pass `max_threads=10` in place of `threads` to keep the earlier behavior.
 
+**`AMICANative` rejects a `block_size` that leaves the Fortran binary no data to process.**
+The binary's `block_size` is per thread, and above `n_samples // max_threads` the binary runs no block and writes NaN weights (issue #292).
+`fit` now raises a `ValueError` naming the largest valid value before it starts the binary;
+it used to report a degenerate fit after the run.
+Lower `block_size` or the thread count if you see it.
+`validate_implementations.py` lowers the reference run's `block_size` to that limit with a warning,
+and it treats a reference run that ends with a log-likelihood of 0, a non-finite one or none as failed.
+The [validation guide](guides/validation.md#running-it-per-backend) explains how the binary's `block_size` relates to pamica's.
+
 **The Linux native binaries of the next release run on Red Hat Enterprise Linux 8 and its rebuilds.**
 The 0.4.0 `amica15-linux-x64` and `amica15-linux-arm64` assets were built on the continuous integration (CI) runner's recent distribution and need version 2.38 of the GNU C Library (glibc),
 so `AMICANative` cannot start them on a host with glibc 2.28, as on many compute clusters (issue #370).
