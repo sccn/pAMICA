@@ -1023,16 +1023,16 @@ class AMICAMLXNG:
     # Stop reasons that mark a fit as degenerate, the same set as
     # AMICATorchNG's: a non-finite log-likelihood ("nan_ll"/"singular_ll"), a
     # non-finite update direction ("nan_direction"), non-finite parameters after
-    # an update ("nan_params"). The last entry is only reachable under best-of-N
-    # restarts (issue #198): a restart whose fit raised rather than stopping,
-    # recorded as degenerate so a search in which every restart crashed still
-    # reports an unusable model.
+    # an update ("nan_params"), a fit that raised rather than stopping (issue
+    # #198), and outlier rejection that left no samples (issue #319). The last
+    # two keep a search in which every restart raised reporting an unusable model.
     _DEGENERATE_STOP_REASONS = (
         "nan_ll",
         "singular_ll",
         "nan_direction",
         "nan_params",
         restarts.ERROR_STOP_REASON,
+        restarts.REJECTION_EXHAUSTED_STOP_REASON,
     )
 
     @property
@@ -2269,6 +2269,9 @@ class AMICAMLXNG:
         keep = ll_vec >= (mean - self.rejsig * std)
 
         if not bool(keep.any()):
+            # This iteration's update has already been applied, so a caller that
+            # catches the error must not find a healthy stop_reason (issue #319).
+            self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it
             # is always kept; the only way every sample is dropped is a
@@ -2277,14 +2280,15 @@ class AMICAMLXNG:
             # rejsig (issue #127), which a user cannot fix by tuning rejsig.
             n_bad = int(np.count_nonzero(~np.isfinite(ll_vec)))
             if n_bad:
-                raise ValueError(
+                raise restarts.RejectionExhaustedError(
                     f"{n_bad} of {ll_vec.size} samples have a non-finite "
                     "log-likelihood; this indicates numerical instability "
                     "upstream (singular W / overflow), not a rejsig "
                     "miscalibration. Check for rank-deficient or "
                     "average-referenced data, or reduce the learning rate."
                 )
-            raise ValueError(  # defensive: unreachable for finite LL, rejsig>0
+            # Defensive: unreachable for finite LL, rejsig>0.
+            raise restarts.RejectionExhaustedError(
                 f"Outlier rejection removed all {good.size} samples "
                 f"(rejsig={self.rejsig} too aggressive for this data)."
             )
@@ -2585,8 +2589,10 @@ class AMICAMLXNG:
         ``restart_lls_`` (NaN where a restart ended degenerate) and
         ``restart_stop_reasons_``; the winner is named in one INFO log line. A
         degenerate restart (``nan_ll``/``singular_ll``/``nan_direction``/
-        ``nan_params``) is excluded from selection but recorded; if every restart is degenerate the
-        model is left holding the last one.
+        ``nan_params``, ``rejection_exhausted`` when outlier rejection left no
+        samples, or ``restart_error`` when the fit raised otherwise) is excluded
+        from selection but recorded; if every restart is degenerate the model is
+        left holding the last one.
 
         ``mir_step``, as :meth:`_fit_once`, is passed through to every
         restart unchanged.
@@ -2613,16 +2619,17 @@ class AMICAMLXNG:
             self.seed = seed
             try:
                 self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
-            except RuntimeError as exc:
+            except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # An ill-conditioned A makes _update_unmixing_matrices raise
                 # (the issue #274 condition-number guard, which replaced MLX's
                 # process abort with a catchable RuntimeError). That guard keeps
                 # the process alive; this keeps the *search* alive, so one bad
                 # basin cannot discard the restarts that already succeeded.
-                # Mirrors AMICATorchNG._fit_restarts exactly, including catching
-                # only RuntimeError so a ValueError from _fit_once's argument
-                # checks still propagates.
-                self.stop_reason = restarts.ERROR_STOP_REASON
+                # Outlier rejection that leaves no samples is handled the same
+                # way (issue #319). Mirrors AMICATorchNG._fit_restarts exactly,
+                # including catching only that one ValueError subclass, so a
+                # ValueError from _fit_once's argument checks still propagates.
+                self.stop_reason = restarts.failure_stop_reason(exc)
                 self.final_ll_ = float("nan")
                 logger.warning(
                     "%s", restarts.error_message(index, len(seeds), seed, exc)
