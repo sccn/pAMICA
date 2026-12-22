@@ -925,7 +925,7 @@ def print_external_report(
         ROW_LL_GAP,
         f"Fortran mean={single['fortran_ll_mean']:.4f} (sd {single['fortran_ll_sd']:.4f}); "
         f"pamica mean={single['ng_ll_mean']:.4f} (sd {single['ng_ll_sd']:.4f}); "
-        f"gap={single['ll_gap_of_means']:.4f} "
+        f"gap={single['ll_gap_of_means']:.1e} "
         f"(n={single['n_seeds_ok']}/{single['n_seeds_requested']} seeds ok)",
     )
     _row(
