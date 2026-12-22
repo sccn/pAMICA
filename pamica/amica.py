@@ -14,7 +14,7 @@ import importlib.util
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Union
 
 import numpy as np
 import torch
@@ -316,6 +316,21 @@ class AMICA:
         trajectory; may dip below its peak on a late overshoot): entry ``i`` is
         the likelihood of the parameters iteration ``i`` started from, recorded
         before that iteration's checks and update.
+    nd_history_ : list or None
+        Weight-gradient norm at each iteration (Fortran's ``nd`` column, issue
+        #314), index-aligned with ``ll_history_``: the value the ``min_nd``
+        stop reads. Like ``ll_history_``, a ``keep_best`` restore does not
+        rewrite it. ``None`` before a fit, after a degenerate one (the backend
+        ``model_`` keeps its trajectory up to the failure) and for a model
+        saved before this history was recorded.
+    component_nd_history_ : ndarray or None
+        Squared gradient norm of each component at each iteration, shape
+        ``(n_iters, n_comps)`` with ``n_comps = n_sources * n_models`` (what
+        Fortran's ``write_nd`` writes): a component whose column stays high is
+        still moving. ``nd_history_`` is its root mean square over the
+        components in use, ``sqrt(sum(row) / (n_sources * n_used))``. Column
+        ``i + h * n_sources`` is source ``i`` of model ``h``, unless
+        ``share_comps`` merged it. ``None`` whenever ``nd_history_`` is.
     final_ll_ : float
         Log-likelihood of the *fitted* parameters (issue #51). Use this, not
         ``ll_history_[-1]``, as the model's log-likelihood: with the best-iterate
@@ -387,6 +402,8 @@ class AMICA:
         self.model_: Optional[Union[AMICATorchNG, "AMICAMLXNG"]] = None
         self.is_fitted_ = False
         self.ll_history_ = []
+        self.nd_history_: Optional[List[float]] = None
+        self.component_nd_history_: Optional[np.ndarray] = None
         self.final_ll_ = None
         self.stop_reason_ = None
         self.converged_ = False
@@ -659,6 +676,11 @@ class AMICA:
         self.restart_stop_reasons_ = backend.restart_stop_reasons_
         self.converged_ = self.stop_reason_ not in backend._DEGENERATE_STOP_REASONS
         self.is_fitted_ = self.converged_
+        # None rather than an empty history when there is nothing usable: a
+        # degenerate fit (issue #50), or a file saved before issue #314.
+        has_nd = self.converged_ and bool(backend.nd_history)
+        self.nd_history_ = backend.nd_history if has_nd else None
+        self.component_nd_history_ = backend.component_nd_history if has_nd else None
 
     def _check_usable(self, action: str) -> None:
         """Raise if the model cannot produce valid output: either never fitted,
