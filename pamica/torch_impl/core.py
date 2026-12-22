@@ -3241,8 +3241,10 @@ class AMICATorchNG:
 
         if not bool(keep.any()):
             # This iteration's update has already been applied, so a caller that
-            # catches the error must not find a healthy stop_reason (issue #319).
+            # catches the error must not find a healthy stop_reason, or the
+            # likelihood of an earlier fit (issue #319).
             self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
+            self.final_ll_ = float("nan")
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it is
             # always kept; the only way every sample is dropped is a non-finite

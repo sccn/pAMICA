@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from pamica import AMICA, AMICA_NumPy, AMICATorchNG, restarts
 from pamica.numpy_impl.data import load_data_file
@@ -224,16 +225,41 @@ def test_a_single_fit_still_raises_and_is_marked_degenerate(backend, real_data):
     model = _new(backend, _exhausting(_CLASSES[backend]), seed=SEEDS[0])
     _fit(backend, model, real_data)
     assert model.stop_reason != REASON
+    assert math.isfinite(_final_ll(backend, model))
 
     model.exhaust_seeds = (SEEDS[0],)
-    if backend == "numpy":
-        # A NumPy refit keeps the rejection count (issue #312); allow one more.
-        model.maxrej = 2
     with pytest.raises(ValueError, match="removed all") as raised:
         _fit(backend, model, real_data)
 
     assert isinstance(raised.value, restarts.RejectionExhaustedError)
     assert model.stop_reason == REASON
+    if backend != "numpy":
+        assert math.isnan(model.final_ll_)
+    with pytest.raises(RuntimeError):
+        model.transform(real_data)
+
+
+@each_backend
+@pytest.mark.parametrize("cause", ["threshold", "nonfinite"])
+def test_a_direct_rejection_call_marks_the_instance(backend, cause, real_data):
+    """``_reject_outliers`` marks a healthy fitted model itself, without relying
+    on the fit loop around it."""
+    model = _fit(backend, _new(backend, seed=SEEDS[0]), real_data)
+    model.transform(real_data)  # usable before the call
+
+    args: tuple = ()
+    if backend == "torch":
+        args = (torch.from_numpy(model._llt_lt.copy()),)
+    elif backend == "mlx":
+        args = (model._llt_lt.copy(),)
+    with pytest.raises(restarts.RejectionExhaustedError):
+        _exhaust(model, model._reject_outliers, args, cause)
+
+    assert model.stop_reason == REASON
+    if backend == "numpy":
+        assert model.converged is False
+    else:
+        assert math.isnan(model.final_ll_)
     with pytest.raises(RuntimeError):
         model.transform(real_data)
 

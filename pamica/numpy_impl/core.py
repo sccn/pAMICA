@@ -3340,6 +3340,11 @@ class AMICA:
         keep = ll_vec >= (mean - self.rejsig * std)
 
         if not bool(keep.any()):
+            # As on the other backends, a caller that catches the error must not
+            # find a healthy outcome (issue #319). Inside a fit, _optimize's
+            # except block repeats the reason so its finally block keeps it.
+            self.converged = False
+            self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it is
             # always kept; the only way every sample is dropped is a non-finite
