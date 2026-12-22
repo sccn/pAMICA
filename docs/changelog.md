@@ -29,8 +29,8 @@ A cached binary is used without being checked again, so the unusable one would o
 
 ### Documentation
 
-**The BSD 2-Clause notice for the AMICA reference code is now reproduced where its sources and release binaries are documented.**
-The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD-2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
+**The Berkeley Software Distribution (BSD) 2-Clause notice for the Adaptive Mixture Independent Component Analysis (AMICA) reference code is now reproduced where its sources and release binaries are documented.**
+The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
 `THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
 
 ## 0.4.0 - 2026-09-24
