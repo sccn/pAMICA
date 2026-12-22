@@ -40,7 +40,6 @@ _NATIVE_ONLY_PARAMS: dict[str, object] = {
     "write_nd": 0,
     "write_LLt": 1,
     "decwindow": 1,
-    "fix_init": 0,
     "update_A": 1,
     "update_c": 1,
     "update_gm": 1,
