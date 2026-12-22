@@ -179,9 +179,8 @@ class TestNumpyUnconsumedKeyWarning:
 
     def test_checkpoint_keys_reach_numpy_attributes(self, tmp_path):
         """writestep/do_history/histstep moved from unsupported to
-        translated (issue #304): the legacy NumPy backend is the one backend
-        that actually implements periodic on-disk checkpointing under these
-        names, so a Fortran input.param's settings must reach it."""
+        translated (issue #304), and this backend applies all three to its
+        outdir, so a Fortran input.param's settings must reach it."""
         model = AMICA(
             params_file=str(PARAM_FILE), use_tqdm=False, outdir=str(tmp_path / "out")
         )

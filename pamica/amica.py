@@ -14,11 +14,12 @@ import importlib.util
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Union
 
 import numpy as np
 import torch
 
+from .initialization import read_state_file
 from .torch_impl import AMICATorchNG
 
 if TYPE_CHECKING:
@@ -224,6 +225,57 @@ def _mlx_state_from_payload(state: dict, filepath: str) -> dict:
     return {**state, "params": params}
 
 
+def _read_payload(filepath: str) -> dict:
+    """The payload :meth:`AMICA.load` rebuilds a model from.
+
+    A file from :meth:`AMICA.save` already is one. A checkpoint (issue #312)
+    holds only a backend's ``state_dict``, so the wrapper section is filled in
+    from its config: an ``.npz`` file is AMICAMLXNG's, and a ``.pt`` file with
+    the state's own sections at the top level is AMICATorchNG's. A NumPy
+    ``state_dict`` has the same sections but no loader, so it is refused, as is
+    a file whose contents are not a state (``ValueError``).
+    """
+    if Path(filepath).suffix == ".npz":
+        backend, state = "mlx", read_state_file(Path(filepath))
+    else:
+        payload = torch.load(filepath, weights_only=True)
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"malformed AMICA save file {filepath!r}: it holds a "
+                f"{type(payload).__name__}, not a saved model."
+            )
+        if "wrapper" in payload or not {"config", "params", "extra"} <= set(payload):
+            return payload
+        if payload.get("backend") == "numpy":
+            raise ValueError(
+                f"{filepath!r} holds an AMICA_NumPy state_dict(), which AMICA "
+                "cannot load as a model; pass it to fit(init_state=...) to start "
+                "a fit from it."
+            )
+        backend, state = "torch", payload
+    config = state["config"]
+    if not isinstance(config, dict):
+        raise ValueError(
+            f"malformed AMICA save file {filepath!r}: its config is a "
+            f"{type(config).__name__}, not a dict."
+        )
+    missing = [name for name in ("n_models", "n_mix") if name not in config]
+    if missing:
+        raise ValueError(
+            f"malformed AMICA save file {filepath!r}: its config is missing {missing}."
+        )
+    return {
+        "format_version": _SAVE_FORMAT_VERSION,
+        "wrapper": {
+            "n_models": config["n_models"],
+            "n_mix": config["n_mix"],
+            "verbose": True,
+            "backend": backend,
+        },
+        "backend": _state_to_payload(state) if backend == "mlx" else state,
+    }
+
+
 class AMICA:
     """
     Adaptive Mixture ICA over pamica's natural-gradient EM backends.
@@ -316,6 +368,21 @@ class AMICA:
         trajectory; may dip below its peak on a late overshoot): entry ``i`` is
         the likelihood of the parameters iteration ``i`` started from, recorded
         before that iteration's checks and update.
+    nd_history_ : list or None
+        Weight-gradient norm at each iteration (Fortran's ``nd`` column, issue
+        #314), index-aligned with ``ll_history_``: the value the ``min_nd``
+        stop reads. Like ``ll_history_``, a ``keep_best`` restore does not
+        rewrite it. ``None`` before a fit, after a degenerate one (the backend
+        ``model_`` keeps its trajectory up to the failure) and for a model
+        saved before this history was recorded.
+    component_nd_history_ : ndarray or None
+        Squared gradient norm of each component at each iteration, shape
+        ``(n_iters, n_comps)`` with ``n_comps = n_sources * n_models`` (what
+        Fortran's ``write_nd`` writes): a component whose column stays high is
+        still moving. ``nd_history_`` is its root mean square over the
+        components in use, ``sqrt(sum(row) / (n_sources * n_used))``. Column
+        ``i + h * n_sources`` is source ``i`` of model ``h``, unless
+        ``share_comps`` merged it. ``None`` whenever ``nd_history_`` is.
     final_ll_ : float
         Log-likelihood of the *fitted* parameters (issue #51). Use this, not
         ``ll_history_[-1]``, as the model's log-likelihood: with the best-iterate
@@ -387,6 +454,8 @@ class AMICA:
         self.model_: Optional[Union[AMICATorchNG, "AMICAMLXNG"]] = None
         self.is_fitted_ = False
         self.ll_history_ = []
+        self.nd_history_: Optional[List[float]] = None
+        self.component_nd_history_: Optional[np.ndarray] = None
         self.final_ll_ = None
         self.stop_reason_ = None
         self.converged_ = False
@@ -413,6 +482,9 @@ class AMICA:
         do_sphere=_UNSET,
         do_newton=_UNSET,
         mir_step: int = 0,
+        init_state: Optional[Union[dict, str, Path]] = None,
+        checkpoint_dir: Optional[Union[str, Path]] = None,
+        writestep: Any = _UNSET,
         **kwargs,
     ) -> "AMICA":
         """
@@ -446,6 +518,23 @@ class AMICA:
             and record it in ``mir_history_`` (issue #137). ``0`` (default)
             disables the waypoints; see :meth:`AMICATorchNG.fit` for details
             and the interaction with ``keep_best``.
+        init_state : dict, str or Path, optional
+            Start from an earlier fit's parameters instead of a new
+            initialization (issue #312): the path of a checkpoint or of a file
+            written by :meth:`save`, or a backend's ``state_dict()``, such as
+            ``model.model_.state_dict()``. The channel, model and mixture counts
+            must match. This is a new optimization: the iteration count,
+            schedules (including ``newt_start``), learning rates and histories
+            start over. See :meth:`AMICATorchNG.fit`.
+        checkpoint_dir : str or Path, optional
+            Directory for periodic checkpoints (issue #312), which needs
+            ``writestep`` too. It must not already hold checkpoints.
+        writestep : int, default=0
+            Write a checkpoint every ``writestep`` iterations:
+            ``checkpoint_iter_NNNNNN.pt``, or ``.npz`` with ``backend="mlx"``.
+            Resume from one with ``init_state``, or open it with :meth:`load`.
+            A parameter file's ``writestep`` applies when ``checkpoint_dir`` is
+            given.
         **kwargs
             Additional parameters passed to the backend constructor,
             :class:`AMICATorchNG` or :class:`pamica.mlx_impl.AMICAMLXNG`
@@ -468,6 +557,9 @@ class AMICA:
             ``restart_seeds``) and costs proportionally more time, since
             restarts run serially. ``n_restarts=1`` is bit-identical to a fit
             that never heard of restarts.
+
+            ``fix_init=True`` starts from the reference's deterministic
+            initialization instead of a random draw (issue #312).
 
             Rank-deficient input (Maxwell-filtered MEG, average-referenced or
             interpolated EEG) is handled by ``mineig``/``mineig_rel``
@@ -568,12 +660,23 @@ class AMICA:
         do_mean = _file_default(do_mean, "do_mean")
         do_sphere = _file_default(do_sphere, "do_sphere")
         do_newton = _file_default(do_newton, "do_newton")
+        writestep_given = writestep is not _UNSET
+        if not writestep_given:
+            # A file's cadence applies only with somewhere to write; without
+            # checkpoint_dir it is named below among the settings not applied.
+            writestep = 0
+            if checkpoint_dir is not None:
+                writestep = file_params.get("writestep", 0)
 
         if file_params:
             for key, value in file_params.items():
                 if key in ctor_params and key not in kwargs:
                     kwargs[key] = value
             handled = _FIT_NAMED_PARAMS | ctor_params | {"num_models", "num_mix"}
+            # An explicit writestep replaces the file's; the backend warns when
+            # it has no checkpoint_dir to write to.
+            if checkpoint_dir is not None or writestep_given:
+                handled |= {"writestep"}
             unhandled = sorted(set(file_params) - handled)
             if unhandled:
                 logger.warning(
@@ -617,7 +720,15 @@ class AMICA:
             **placement,
             **kwargs,
         )
-        backend.fit(X, max_iter=max_iter, verbose=self.verbose, mir_step=mir_step)
+        backend.fit(
+            X,
+            max_iter=max_iter,
+            verbose=self.verbose,
+            mir_step=mir_step,
+            init_state=init_state,
+            checkpoint_dir=checkpoint_dir,
+            writestep=writestep,
+        )
 
         self.model_ = backend
         self._mirror_backend()
@@ -659,6 +770,11 @@ class AMICA:
         self.restart_stop_reasons_ = backend.restart_stop_reasons_
         self.converged_ = self.stop_reason_ not in backend._DEGENERATE_STOP_REASONS
         self.is_fitted_ = self.converged_
+        # None rather than an empty history when there is nothing usable: a
+        # degenerate fit (issue #50), or a file saved before issue #314.
+        has_nd = self.converged_ and bool(backend.nd_history)
+        self.nd_history_ = backend.nd_history if has_nd else None
+        self.component_nd_history_ = backend.component_nd_history if has_nd else None
 
     def _check_usable(self, action: str) -> None:
         """Raise if the model cannot produce valid output: either never fitted,
@@ -1191,7 +1307,7 @@ class AMICA:
         cls, filepath: str, device: Optional[Union[str, torch.device]] = None
     ) -> "AMICA":
         """
-        Load a fitted model saved by :meth:`save`.
+        Load a fitted model saved by :meth:`save`, or a periodic checkpoint.
 
         The file records which backend built the model (``format_version``
         2), and the model comes back on that backend. A ``format_version`` 1
@@ -1204,7 +1320,9 @@ class AMICA:
         Parameters
         ----------
         filepath : str
-            Path to a file written by :meth:`save`.
+            Path to a file written by :meth:`save`, or to a checkpoint that
+            ``fit(checkpoint_dir=...)`` wrote on either backend: a ``.pt`` file
+            from PyTorch, or an ``.npz`` file from MLX (issue #312).
         device : str or torch.device, optional
             Device to place a restored PyTorch model on. With ``None`` (auto),
             the backend constructor chooses, as in :meth:`fit`, so a float64
@@ -1225,7 +1343,7 @@ class AMICA:
         ImportError
             If the file holds an MLX model and MLX is not installed.
         """
-        payload = torch.load(filepath, weights_only=True)
+        payload = _read_payload(filepath)
         version = payload.get("format_version")
         if version not in _LOADABLE_FORMAT_VERSIONS:
             raise ValueError(

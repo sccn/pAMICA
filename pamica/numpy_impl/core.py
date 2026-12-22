@@ -100,7 +100,15 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..fortran_params import read_params_file
-from ..initialization import initial_mixing, validate_supplied_mixing
+from ..initialization import (
+    initial_beta,
+    initial_mixing,
+    initial_mu,
+    load_init_state,
+    validate_fix_init,
+    validate_supplied_mixing,
+    warm_start_params,
+)
 from ..rank import (
     MINEIG,
     MINEIG_REL,
@@ -132,6 +140,7 @@ class _UpdateStep(NamedTuple):
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
     nd: float  # the weight-gradient norm ndtmpsum
+    component_nd: np.ndarray  # (n_comps,), squared norm of each row of dAk
 
 
 # Data-location keys: not AMICA hyperparameters, so they are excluded from
@@ -214,6 +223,7 @@ _CONSUMED_KEYS = frozenset(
         "use_grad_norm",
         "pdftype",
         "outdir",
+        "fix_init",
         "seed",
         "n_restarts",
         "restart_seeds",
@@ -559,6 +569,10 @@ class AMICA:
             constructor raises ``ValueError``); with ``doscaling`` off it is
             inert, never read.
 
+            ``fix_init`` (False) starts from the reference's deterministic
+            initialization instead of a random draw (issue #312), with
+            AMICATorchNG's name, default and semantics.
+
             ``outdir`` (None) is where the fit writes its ``out.txt`` log,
             its ``writestep`` checkpoints, its ``do_history`` snapshots and its
             final results, in the Fortran ``amicaout`` layout. The default
@@ -887,6 +901,14 @@ class AMICA:
         )
         self.n_restarts = int(n_restarts)
         self.restart_seeds = None if restart_seeds is None else list(restart_seeds)
+        # The reference's deterministic start (issue #312, pamica.initialization).
+        self.fix_init = bool(params.get("fix_init", False))
+        validate_fix_init(
+            self.fix_init,
+            n_models=self.num_models,
+            n_restarts=self.n_restarts,
+            owner="AMICA_NumPy",
+        )
         # Per-restart records, set by fit(): index-aligned lists of the seed each
         # restart ran from, the log-likelihood it returned (NaN for a degenerate
         # restart) and why it stopped. A degenerate restart is excluded from
@@ -976,7 +998,10 @@ class AMICA:
         # ordering (Fortran identify_shared_comps runs after the iteration's
         # LL accumulation, amica15.f90:1856-1858), so it is documented behavior,
         # not a bug (issue #269).
-        self.nd = []  # Gradient norm history
+        self.nd = []  # Gradient norm history (Fortran ndtmpsum)
+        # Its per-component squared norms (Fortran nd(iter,:)), one row per entry
+        # of self.nd, read through component_nd_history (issue #314).
+        self._component_nd: List[List[float]] = []
 
         # Initialize Newton optimization parameters
         self.sigma2: Optional[np.ndarray] = None
@@ -1258,7 +1283,11 @@ class AMICA:
             return order, svar[order]
         return order
 
-    def fit(self, data: Optional[np.ndarray] = None) -> "AMICA":
+    def fit(
+        self,
+        data: Optional[np.ndarray] = None,
+        init_state: Optional[Union[Dict, str, Path]] = None,
+    ) -> "AMICA":
         """
         Fit the AMICA model to the data.
 
@@ -1268,6 +1297,12 @@ class AMICA:
             The input data to fit the model to. If omitted, the data is
             loaded from the ``files``/``data_dim``/``field_dim`` parameters
             supplied via ``params_file`` (see :meth:`from_params_file`).
+        init_state : dict, str or Path, optional
+            Start from an earlier fit's parameters (issue #312), with
+            ``AMICATorchNG.fit``'s semantics: a ``state_dict()`` from any array
+            backend, or the path of a PyTorch or MLX checkpoint or saved model.
+            The iteration count, schedules, learning rates and histories start
+            over. This backend's own ``outdir`` files are not accepted.
 
         Returns
         -------
@@ -1354,6 +1389,14 @@ class AMICA:
         if self.max_iter < 1:
             raise ValueError(f"max_iter must be >= 1, got {self.max_iter}")
 
+        start = (
+            None
+            if init_state is None
+            else load_init_state(
+                init_state, n_restarts=self.n_restarts, owner="AMICA_NumPy"
+            )
+        )
+
         # Log initial message
         self.logger.info("Starting AMICA fitting...")
 
@@ -1372,9 +1415,9 @@ class AMICA:
             # Single-restart path: nothing is reseeded or reset unless the
             # caller passed an explicit one-element restart_seeds, so this is
             # byte-for-byte the pre-#198 fit.
-            if self.restart_seeds is not None:
+            if self.restart_seeds is not None or start is not None:
                 self._reset_for_restart(seeds[0])
-            self._fit_once()
+            self._fit_once(start)
             self.restart_seeds_ = list(seeds)
             self.restart_lls_ = [self._returned_ll()]
             self.restart_stop_reasons_ = [self.stop_reason]
@@ -1394,6 +1437,28 @@ class AMICA:
             self._write_results()
 
         return self
+
+    @property
+    def nd_history(self) -> List[float]:
+        """``self.nd`` under the PyTorch and MLX backends' name (issue #314)."""
+        return self.nd
+
+    @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (data_dim * n_used))``; a component
+        ``share_comps`` merged away reads 0.
+        """
+        if not self._component_nd:
+            return np.empty((0, max(self.num_comps, 0)))
+        return np.array(self._component_nd, dtype=np.float64)
 
     def _returned_ll(self) -> float:
         """Log-likelihood of the model this fit returns -- ``AMICATorchNG``'s
@@ -1538,6 +1603,7 @@ class AMICA:
         self.iter = 0
         self.ll = []
         self.nd = []
+        self._component_nd = []
         self.converged = False
         self.stop_reason = None
 
@@ -1545,12 +1611,15 @@ class AMICA:
         for name, value in self._pristine_state.items():
             setattr(self, name, value)
 
-    def _fit_once(self) -> None:
-        """One fit: initialize, optionally tune the block size, run the EM loop,
-        and record the outcome in ``converged``/``stop_reason``. Called once per
-        restart by :meth:`fit`, on data that is already preprocessed."""
+    def _fit_once(self, init_state: Optional[Dict] = None) -> None:
+        """One fit: initialize (from ``init_state`` if given), optionally tune the
+        block size, run the EM loop, and record the outcome in
+        ``converged``/``stop_reason``. Called once per restart by :meth:`fit`, on
+        data that is already preprocessed."""
         # Initialize parameters
         self._initialize_parameters()
+        if init_state is not None:
+            self._apply_init_state(init_state)
 
         # Block-size search (issue #232): after preprocessing and parameter
         # initialization, before the first EM iteration, so it times the real
@@ -1614,7 +1683,8 @@ class AMICA:
         "A", "W", "c", "mu", "alpha", "beta", "rho", "gm", "comp_list",
         "comp_used", "sigma2", "lambda_", "kappa",
         # ... the per-fit trajectory, counters and outcome ...
-        "iter", "ll", "nd", "converged", "stop_reason", "numrej", "numrestarts",
+        "iter", "ll", "nd", "_component_nd",
+        "converged", "stop_reason", "numrej", "numrestarts",
         "good_idx", "num_good_samples", "_last_ll_samples", "_llt_logv", "_llt_ll",
         # ... the ratcheted learning-rate ceilings (this backend anneals lrate0
         # and newtrate in place), the tuned block size, and the seed/RNG the
@@ -1855,7 +1925,7 @@ class AMICA:
                 self.rng,
                 self.data_dim,
                 self.num_models,
-                fix_init=bool(getattr(self, "fix_init", False)),
+                fix_init=self.fix_init,
             )
             self.A = np.zeros((self.num_comps, self.data_dim))
             self.A[: drawn.shape[0], :] = drawn
@@ -1886,19 +1956,17 @@ class AMICA:
 
         # Initialize mixture parameters
         if self.mu is None:
-            self.mu = np.zeros((self.num_mix, self.num_comps))
-            for k in range(self.num_comps):
-                self.mu[:, k] = np.linspace(-1, 1, self.num_mix)
-                if not hasattr(self, "fix_init") or not self.fix_init:
-                    self.mu[:, k] += 0.05 * (1 - 2 * self.rng.rand(self.num_mix))
+            self.mu = initial_mu(
+                self.rng, self.num_mix, self.num_comps, fix_init=self.fix_init
+            )
 
         if self.alpha is None:
             self.alpha = np.ones((self.num_mix, self.num_comps)) / self.num_mix
 
         if self.beta is None:
-            self.beta = np.ones((self.num_mix, self.num_comps))
-            if not hasattr(self, "fix_init") or not self.fix_init:
-                self.beta += 0.1 * (0.5 - self.rng.rand(self.num_mix, self.num_comps))
+            self.beta = initial_beta(
+                self.rng, self.num_mix, self.num_comps, fix_init=self.fix_init
+            )
 
         if self.rho is None:
             self.rho = self.rho0 * np.ones((self.num_mix, self.num_comps))
@@ -1917,6 +1985,27 @@ class AMICA:
             self.kappa = np.zeros((self.data_dim, self.num_models))
 
         # Get initial unmixing matrices
+        self._update_unmixing_matrices()
+
+    def _apply_init_state(self, state: Dict) -> None:
+        """Replace the initial parameters with ``state``'s (issue #312), as
+        ``AMICATorchNG._apply_init_state`` does. :meth:`fit` has already reset
+        the schedules and learning rates (:meth:`_reset_for_restart`)."""
+        assert self.data_dim is not None and self.sphere is not None
+        params = warm_start_params(
+            state,
+            n=self.data_dim,
+            n_models=self.num_models,
+            n_mix=self.num_mix,
+            n_comps=self.num_comps,
+            pdftype=self.pdftype,
+            sphere=self.sphere,
+            owner="AMICA_NumPy",
+        )
+        del params["pdtype"]  # checked above; this backend has only family 0
+        for name, value in params.items():
+            setattr(self, name, value)
+        self.comp_used = np.isin(np.arange(self.num_comps), params["comp_list"])
         self._update_unmixing_matrices()
 
     def _reinitialize_for_restart(self):
@@ -1954,6 +2043,7 @@ class AMICA:
         self.rholrate = self.rholrate0
         self.ll = []
         self.nd = []
+        self._component_nd = []
 
     def _update_unmixing_matrices(self):
         """Update unmixing matrices from mixing matrix."""
@@ -2588,7 +2678,12 @@ class AMICA:
             np.sqrt(np.sum(dAk[used, :] ** 2) / (self.data_dim * int(used.sum())))
         )
 
-        return _UpdateStep(dAk, newton_active, no_newt, nd_value)
+        # The per-component terms of that sum (Fortran ``nd(iter,:)``, issue #314).
+        # nd_value keeps its own reduction, so the min_nd stop reads the same bits
+        # as before. A merged-away component's row of dAk is 0.
+        component_nd = np.sum(dAk**2, axis=1)
+
+        return _UpdateStep(dAk, newton_active, no_newt, nd_value, component_nd)
 
     def _update_parameters(self, updates: Dict, step: Optional[_UpdateStep] = None):
         """
@@ -3000,6 +3095,7 @@ class AMICA:
                 step = self._update_direction(updates)
                 self.ll.append(ll)
                 self.nd.append(step.nd)
+                self._component_nd.append(step.component_nd.tolist())
 
                 # A non-finite step or norm would pass both gradient-norm checks
                 # (NaN <= min_nd is False) and then be applied, so stop on it
@@ -3396,6 +3492,47 @@ class AMICA:
             self.num_good_samples,
         )
 
+    def state_dict(self) -> Dict:
+        """The fitted parameters and trajectory as a plain dict (issue #312).
+
+        Pass it as ``init_state`` to ``fit`` on any array backend. It uses the
+        PyTorch and MLX backends' parameter names, holds copies, and names its
+        ``backend``. There is no matching loader here: ``outdir`` is this
+        backend's saved-model format.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is unfitted or the fit ended degenerate.
+        """
+        if self.A is None or self.comp_list is None or self.sphere is None:
+            raise RuntimeError(
+                "AMICA_NumPy.state_dict() requires a fitted model; call fit() first."
+            )
+        self._check_usable("serialize the model")
+        names = (*self._FITTED_PARAMS, "comp_list")
+        params = {name: np.array(getattr(self, name)) for name in names}
+        params["pdtype"] = np.full(self.comp_list.shape, self.pdftype, dtype=np.int64)
+        return {
+            "format_version": 1,
+            "backend": "numpy",
+            "config": {
+                "n_channels": self.data_dim,
+                "n_models": self.num_models,
+                "n_mix": self.num_mix,
+            },
+            "params": params,
+            "extra": {
+                "sldet": float(self.sldet),
+                "iteration": int(self.iter),
+                "ll_history": [float(v) for v in self.ll],
+                "nd_history": [float(v) for v in self.nd],
+                "component_nd_history": self.component_nd_history,
+                "final_ll": self._returned_ll(),
+                "stop_reason": self.stop_reason,
+            },
+        }
+
     def _write_results(self):
         """Write current results to disk in the Fortran AMICA binary format.
 
@@ -3420,9 +3557,9 @@ class AMICA:
         """
         # A is written in the reference's layout, as the binary writes it
         # (loadmodout derives A from W and S instead); load_results reads it
-        # back for the viz helpers. The Fortran 'nd' file (per-component
-        # weight-change history) is a different quantity from pamica's scalar
-        # self.nd, so it is not emitted (loadmodout treats 'nd' as optional).
+        # back for the viz helpers. The Fortran 'nd' file (write_nd, off by
+        # default there) is not emitted; component_nd_history holds its values
+        # (issue #314), and loadmodout treats 'nd' as optional.
         from .load import write_amicaout
 
         # Raises rather than asserts: ``assert`` is stripped under ``python -O``.

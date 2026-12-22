@@ -30,6 +30,11 @@ that is not listed, that is a bug worth
 | 16 | Defaults of `input.param` keys | the compiled-in defaults are single-precision literals widened to double (amica15_header.f90:66-74), so a key missing from `input.param` takes the float32 rounding of its default: `comp_thresh` is 0.9900000095, and likewise `mineig`, `minlrate`, `rholrate`, `rholratefact`, `invsigmin`, `min_dll`, `min_grad_norm` and `lrate` (0.1000000015, printed by the binary; without the key its ceiling `lrate0` is never set, and the binary's `lrate` drops to 0 after the first iteration); a value given in `input.param` is read as double | the decimal values (`lrate=0.1`), given or defaulted | they are user inputs, and the reference reads any value it is given as double; pamica's native engine and the seeded oracles write every one of these keys, so they never meet the compiled-in values. The constants the reference hard-codes the same way are its values in every backend since issue #344 ([below](#single-precision-constants-issue-344)) | pass the float32 rounding, for example `lrate=float(numpy.float32(0.1))` |
 | 17 | Default settings | the compiled defaults (amica15_header.f90); EEGLAB's `runamica15.m` writes its own choices into `input.param` | the compiled defaults, except `pdftype=0`, `block_size=8192` and `max_iter=100` (and the settings of rows 1, 3 and 9) | the binary falls back to its compiled values for any key an `input.param` leaves out; the three exceptions are explained in [Default settings](#default-settings-issue-354) | fit from the run's `input.param` with `AMICA.from_params_file`, or pass its values ([Reproducing an EEGLAB run](#reproducing-an-eeglab-run)) |
 | 18 | Likelihood decreases in a float32 fit | computes in float64 only; any decrease halves `lrate` (amica15.f90:1056), and a gain below `min_dll` counts toward that stop (:1079) | float64 fits do the same; float32 fits (`dtype=torch.float32`, or MLX) count a decrease only beyond `float32_ll_tol` (8 float32 epsilons, 9.5e-7) times the log-likelihood's magnitude (at least 1), and measure a smaller `min_dll` over several iterations | late in a long fit the gains fall below float32 resolution, and rounding error alone drove `lrate` to its floor or met `min_dll`; [details below](#float32-fits-ignore-decreases-within-rounding-error-issue-362) | `float32_ll_tol=0`, or a float64 fit |
+| 19 | Run log and gradient-norm output | writes a progress line to the console and to `out.txt` (unit 20) every `outstep` iterations (fixed at 1, amica15_header.f90:90), and a per-component `nd` file under `write_nd` | keeps both trajectories in memory for every iteration (`ll_history_`, `nd_history_`, `component_nd_history_`) and shows progress with `verbose`; only the NumPy backend writes an `out.txt`, when given an `outdir` | arrays can be plotted or tested without parsing text, and a fit writes no file the caller did not ask for; [details below](#the-run-log-is-kept-in-memory-issue-314) | none; save the arrays, for example with `numpy.save` |
+| 20 | `fix_init` | assigns a fixed start, then computes the first `W` from a component list it has not assigned yet (amica15.f90:806-810, 825, 843), so the first likelihood is wrong and the run can end in NaN | starts from the parameters the source assigns, with the default component list; off by default, as in the reference | the assigned values show the intent, and the failure is an uninitialized array; [details below](#fixed-start-warm-start-and-checkpoints-issue-312) | none: the reference has no working behavior to restore |
+| 21 | Warm start and checkpoints | reads each parameter from a file in `indir` under its own `load_*` switch; every `writestep` iterations overwrites its output files in `outdir` | `fit(init_state=...)` restores all model parameters together from a saved state; `fit(checkpoint_dir=..., writestep=N)` keeps one file per checkpoint; both off by default | parameters restored together stay consistent, and their sizes are checked before the fit; [details below](#fixed-start-warm-start-and-checkpoints-issue-312) | none for a single `load_*` switch; `AMICANative` runs the binary with its own |
+| 22 | Holding a parameter family fixed | `update_A`, `update_c`, `update_gm`, `update_alpha`, `update_mu` and `update_beta` each stop one family from being updated (all on by default) | every family is always updated; a parameter file that sets one of these keys gets a warning | deliberately left out: each partial update would need its own validation against the reference; [details below](#fixed-start-warm-start-and-checkpoints-issue-312) | pass the switch to `AMICANative` |
+| 23 | Recovery from an early non-finite likelihood (PyTorch and MLX) | redraws `A` within the first 10 iterations (`restartiter` and `maxrestarts` are compiled in, amica15_header.f90) and cannot resume afterwards (row 15) | stops and reports the fit as degenerate (row 5) | deliberately left out: `n_restarts` runs complete fits from several seeds, skips the failed ones and records them (row 10) | none; the NumPy backend has the recovery (row 15) |
 
 Rows 1, 2 and 7 arrived with [ADR 0004](https://github.com/sccn/pAMICA/blob/main/.context/decisions/0004-rank-deficient-input-handling.md);
 row 3 with ADR 0003; row 5 with issue #50, extended to the raw backends by issue #306 and to non-finite steps and updates by issue #339; row 8 with issues #60, #240 and #334;
@@ -39,7 +44,9 @@ row 14 with issue #333 (ADR 0006);
 row 15 with issue #335, which also made the NumPy restart window count from 1;
 row 16 with issue #344, which adopted the reference's hard-coded single-precision constants;
 row 17 with issue #354, which made the wrappers take the backends' defaults;
-row 18 with issue #362 (ADR 0009).
+row 18 with issue #362 (ADR 0009);
+row 19 with issue #314;
+rows 20 to 23 with issue #312.
 
 The A-freeze is the reference's arithmetic, applied as it is (issue #345):
 once `iter >= share_start`, every iteration with `mod(iter, share_iter) <= 5` holds the `A` update,
@@ -352,12 +359,16 @@ so the params-file reader, the degenerate-fit contract, `.pt` `save`/`load`, the
 | Explicit `pcakeep`/`pcadb` | yes | yes | yes | `pcakeep` only; `pcadb` parsed but unused |
 | `min_dll` stop | yes | yes | yes | yes |
 | `min_nd` stop / gradient norm | yes | yes (as `min_grad_norm`) | yes | yes |
+| Per-iteration gradient norm, total and per component | yes (`nd_history`, `component_nd_history`) | yes (same names; `nd` is the same list as `nd_history`) | yes (float32 values) | `out.txt`, and the `nd` file under `write_nd` |
 | `keep_best` best-iterate restore | yes | no | yes | n/a |
 | `n_restarts` best-of-N restarts | yes | yes | yes | n/a |
 | Mutual Information Reduction (MIR) diagnostic | yes | no | yes | n/a |
 | `variance_order` (EEGLAB component order) | yes | yes | yes | applied by `loadmodout15` on load |
 | Per-sample scoring (`model_loglik`/`model_probability`) | yes | no | yes | n/a |
 | Through the `AMICA` and `AMICAICA` wrappers | yes (`backend="torch"`, the default) | no, used directly | yes (`backend="mlx"`) | no, used directly as `AMICANative` |
+| Fixed start (`fix_init`) | yes | yes | yes | reads an unassigned array (row 20) |
+| Warm start (`fit(init_state=...)`) | yes | yes | yes | its own `load_*` files |
+| Periodic checkpoints (`writestep`) | `.pt` files in `checkpoint_dir` | EEGLAB `amicaout` files in `outdir`, overwritten each time | `.npz` files in `checkpoint_dir` | `amicaout` files in `outdir`, overwritten each time |
 | Persistence | `state_dict`, `AMICA.save` `.pt` + EEGLAB `amicaout` export | EEGLAB `amicaout` | `state_dict`/`.npz` `save`-`load`, `AMICA.save` `.pt` + EEGLAB `amicaout` export | EEGLAB `amicaout` |
 | Parameter file (JSON or Fortran `input.param`) | yes (`AMICA.from_params_file`, #132) | yes (`AMICA_NumPy(params_file=...)` / `from_params_file`, #304) | yes (`AMICA.from_params_file(..., backend="mlx")`) | the binary reads `input.param`; `AMICANative` takes its keys as keywords |
 | A second `fit` on the same instance | starts from a fresh initialization | continues from the previous fit ([see below](#refitting-a-numpy-instance-continues-from-the-previous-fit-issue-312)) | starts from a fresh initialization | every run starts fresh, or from `load_*` files |
@@ -979,13 +990,65 @@ Passing `restart_seeds` (or `n_restarts > 1`) resets this state before each fit,
 
 **Why.**
 The initialize-only-if-unset pattern lets the legacy backend honor starting values assigned before `fit`.
-It is not a deliberate cross-backend design:
-a warm start that works on purpose, on every backend, is the subject of issue #312,
-which also covers the reference's own `load_*` warm-start keywords.
+To continue from an earlier fit on purpose, pass its state as `init_state`, which works the same way on every array backend
+([next section](#fixed-start-warm-start-and-checkpoints-issue-312)) and resets the learning rates and histories first.
 
 **How to get a fresh fit.**
 Construct a new `AMICA_NumPy` instance for each fit, as the NumPy command-line interface and the validation harness do,
 or pass `restart_seeds=[seed]`.
+
+## Fixed start, warm start and checkpoints (issue #312)
+
+These three options control where a fit starts and what a long fit leaves on disk.
+All are off by default, and a default fit is bit-identical to one from before they existed.
+
+**`fix_init=True` starts from fixed parameters.**
+Every model's `A` is the identity, each mixture's `mu` is `j - 1 - (num_mix - 1) / 2` for `j = 1..num_mix`, and every `beta` is 1,
+the values the reference's source assigns (amica15.f90:747-810).
+Nothing is drawn, so `seed` has no effect.
+
+- The binary cannot run this option as written: its `fix_init` branch computes the first `W` before it assigns `comp_list`.
+  On the first 8192 samples of the bundled recording (one model, `num_mix=3`), pamica's first log-likelihood is -3.43.
+  The v0.3.3 macOS binary reports -101 there, and the v0.4.0 one gave values from -80 to -1503 on repeated runs, once followed by NaN.
+- Started from the same fixed parameters through its `load_*` files, the binary matches the PyTorch and NumPy log-likelihoods to 1e-14 over the first three iterations and 7e-7 at the tenth (full recording),
+  the same growth of round-off as from a random start.
+- With `n_models > 1`, all models start equal, receive equal updates and stay identical, so pamica logs a warning.
+  With `n_restarts > 1`, every restart would be the same fit, so the constructor raises `ValueError`.
+- For `num_mix=3`, the default, a random start uses the same `mu` spacing plus a small jitter.
+  For other values, pamica's random start spreads `mu` evenly from -1 to 1, which differs from the reference's spacing.
+
+**`fit(init_state=...)` starts from an earlier fit.**
+It takes a `state_dict()` from any array backend, or the path of a checkpoint or saved model.
+
+- Restored: `A`, `c`, `gm`, `alpha`, `mu`, `beta`, `rho`, `comp_list` (with any `share_comps` merges) and the density families.
+  A state with a different number of channels, models or mixture components, another density family or a non-finite value raises `ValueError`.
+- Started afresh, as when the binary loads its parameter files: the iteration count, the learning rates and the histories.
+  Schedules count from 1 again, so to keep Newton on in a resumed fit, set `newt_start=1`.
+  The rejected samples are not restored either.
+- The mean and sphere always come from the new data.
+  When the sphere differs from the saved one, the fit logs a warning, because the saved `A` then maps to different scalp maps.
+- Without Newton, and before any schedule or learning-rate change, resuming equals never having stopped:
+  on the bundled sample, 10 plus 10 iterations give the same bits as 20 on all three array backends.
+
+**`fit(checkpoint_dir=..., writestep=N)` saves the state every `N` iterations** on the PyTorch and MLX backends and the `AMICA` wrapper.
+
+- `checkpoint_iter_000100.pt` (`.npz` from MLX) holds the parameters after iteration 100, as a fit with `max_iter=100` and `keep_best=False` returns them.
+  `AMICA.load` opens it, and `init_state` resumes from it.
+- Each file is written under a temporary name and then renamed, so an interrupted write leaves no partial checkpoint.
+  A checkpoint that cannot be written is logged as an error and the fit goes on.
+- Every checkpoint is kept, so choose `N` with the disk in mind.
+  A directory that already holds checkpoints is refused, and with `n_restarts > 1` each restart writes to its own subdirectory.
+- As in the reference, a checkpoint is written before that iteration's outlier rejection.
+- The NumPy backend's own `writestep` output in `outdir` keeps the Fortran layout, which `init_state` does not read;
+  use its `state_dict()` instead.
+
+**Two groups of reference options are deliberately left out.**
+
+- **Per-family update switches** (`update_A`, `update_c`, `update_gm`, `update_alpha`, `update_mu`, `update_beta`).
+  A parameter file that sets one is read with a warning that names it, whatever its value.
+- **The redraw after an early NaN** (`restartiter`, `maxrestarts`) on PyTorch and MLX.
+  These are compiled-in constants of the reference, 10 and 3, and its redraw never resumes fitting (row 15).
+  Best-of-N restarts (`n_restarts`) cover the need with complete fits.
 
 ## Single-precision constants (issue #344)
 
@@ -1056,6 +1119,36 @@ float64 fits, on PyTorch and NumPy, keep the reference's comparisons and are bit
 Rounding error grows as blocks shrink: at `block_size=128` some steps exceeded the default tolerance.
 `pamica/tests/test_float32_lrate_tolerance.py` checks all of this against the code before the change.
 
+## The run log is kept in memory (issue #314)
+
+At each iteration, the reference prints a line with `lrate`, the log-likelihood, the gradient norm `nd`,
+the extremes of `Dsum` and the timing, and writes the same line to `out.txt` through its unit 20 (amica15.f90:1005-1012;
+the cadence, `outstep`, is compiled in as 1 and no keyword sets it).
+With `write_nd` on, it also writes `nd`, the squared gradient norm of each component at each iteration (:1760, :2398-2401).
+
+The PyTorch, NumPy and MLX backends record the two trajectories at every iteration instead, and a fit needs no option to turn them on:
+
+| Quantity | Reference | Backends | `AMICA` wrapper |
+|---|---|---|---|
+| Log-likelihood | `LL` file, `out.txt` | `ll_history` (NumPy: `ll`) | `ll_history_` |
+| Gradient norm, the value the `min_nd` stop reads | `out.txt` | `nd_history` (NumPy: also `nd`) | `nd_history_` |
+| Squared gradient norm per component, `(n_iters, n_comps)` | `nd` file, under `write_nd` | `component_nd_history` | `component_nd_history_` |
+
+- **How they relate:** `nd_history[t]` is the root mean square of row `t` over the components in use,
+  `sqrt(sum(row) / (n_channels * n_used))`, with the channel count taken after rank reduction.
+- **Reading it:** a component whose column stays high while the others fall is still moving.
+- **Merged components:** one that `share_comps` merged away reads 0, where the reference divides by zero.
+- **`keep_best`:** like the log-likelihood history, both keep the iterations after a restored iterate.
+- **Saving:** `state_dict`, `AMICA.save` and the MLX `.npz` files keep both. A model saved before issue #314 loads without them.
+- **Degenerate fits:** the two wrapper attributes are `None`, as before a fit; the backend object in `model_` keeps the values up to the failure.
+
+`verbose=True` shows live progress, and the NumPy backend still appends its own per-iteration lines to `out.txt` when it has an `outdir`.
+The `lrate`, `Dsum` and timing columns are not recorded, and the EEGLAB export does not write an `nd` file.
+
+Seeded from the same start on the bundled 32-channel sample (one and two models, Newton off),
+PyTorch's and NumPy's per-component values match the binary's `nd` file to a relative 1e-10 at the first iteration and 1e-6 over the first four
+(`pamica/tests/test_per_component_nd.py`, `AMICA_RUN_FORTRAN=1`).
+
 ## Unmapped Fortran keywords
 
 This page's own contract ("anything not on this page is intended to match the
@@ -1066,9 +1159,10 @@ lists every keyword the reference parser accepts that this project does not
 translate into a pamica constructor/`fit()` argument, with a one-line reason
 for each. That dict, not this page, is the exhaustive list.
 
-Most of those keywords are unmapped because the feature genuinely has no
-pamica equivalent (checkpoint warm-start, per-family EM freeze toggles,
-console/file-reporting cadence, ...). Three, though, are dead even in the
+Most of those keywords are unmapped because pamica leaves the feature out
+(per-family EM freeze toggles, console/file-reporting switches, ...) or
+offers it in a form a parameter file cannot express
+(`fit(init_state=...)` for the `load_*` switches). Three, though, are dead even in the
 reference binary itself — the same category as the `do_choose_pdfs` and
 `Spinv2` dead code documented above:
 
@@ -1101,12 +1195,12 @@ current pamica backend. Restore-reference: none currently exposed; `do_rho`
 would need to become an independent constructor keyword to port this on
 demand.
 
-Two clusters of keywords are neither dead code nor "no pamica equivalent" —
-they are live Fortran features with a real gap, filed rather than silently
-carried:
+The lifecycle keywords are settled by issue #312
+([details above](#fixed-start-warm-start-and-checkpoints-issue-312)):
+`fix_init` and `writestep` are translated,
+`do_history`/`histstep` are translated and apply to the NumPy backend only,
+the `load_*` switches are replaced by `init_state`,
+and the per-family `update_*` switches are deliberately left out.
 
-- **Lifecycle** (checkpoint warm-start `load_*`, `writestep`/`do_history`/
-  `histstep` periodic checkpointing on torch/MLX, per-family EM freeze
-  toggles, `fix_init`): issue #312.
-- **Diagnostics** (`write_nd`'s per-component gradient trajectory, the
-  per-iteration run log): issue #314.
+`write_nd` stays unmapped because it only controls an output file;
+the values it writes are recorded on every fit ([above](#the-run-log-is-kept-in-memory-issue-314)).

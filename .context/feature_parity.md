@@ -53,7 +53,7 @@ Performance section and `plan.md`'s checked runtime item) -- the "unmeasured" ro
 | Outlier rejection | yes | yes | Complete | `do_reject` |
 | Adaptive PDF selection | yes | yes | Complete | 5 `pdftype` families + ext-Infomax switcher (#26) |
 | Component sharing | yes | yes | Complete | `share_comps` multi-model merge ported (#60); off by default, behavior-validated (no bit-exact oracle) |
-| History tracking | yes | yes | Complete | `ll_history`, grad norms |
+| History tracking | yes | yes | Complete | `ll_history`, `nd_history` (scalar gradient norm, Fortran `ndtmpsum`) and `component_nd_history` (per-component squared norms, `(n_iters, n_comps)`, Fortran `nd`/`write_nd`), on all three array backends and as `ll_history_`/`nd_history_`/`component_nd_history_` on `AMICA` (#314); the `outstep` run log (`out.txt`) is a recorded divergence |
 
 ## Input/output
 

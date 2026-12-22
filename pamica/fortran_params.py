@@ -31,7 +31,7 @@ spells a setting differently from the constructor, this module targets the
 *constructor's* spelling, not the JSON schema's.
 
 ``FORTRAN_TO_PAMICA_KEY`` lists every Fortran keyword this module can
-translate (60 keys covering 59 distinct pamica-side names -- Fortran accepts
+translate (61 keys covering 60 distinct pamica-side names -- Fortran accepts
 both ``num_mix_comps`` and ``num_mix`` for the same setting). Of those, three
 are renamed because Fortran spells them differently from the pamica-side
 name:
@@ -60,25 +60,29 @@ Fortran-keyword table.
 
 Every other translated key keeps its Fortran spelling.
 
-``writestep``/``do_history``/``histstep`` are identity mappings too, even
-though they configure a mechanism (periodic on-disk checkpointing) that only
-the legacy NumPy backend implements today (``numpy_impl/core.py``'s fit loop
-and ``_write_history``) -- the reader's job is to translate every keyword
-*some* pamica backend can honor, not just the ones this call's target
-backend happens to support; each consumer is responsible for warning about
-what *it* cannot apply. Porting these three to the torch/MLX backends is
-tracked as issue #312; until then, ``AMICA.fit`` (which has no matching
-mechanism) names them in its own "not applied" warning rather than silently
-dropping them, the same way it already handles any other translated key with
-no ``AMICATorchNG`` equivalent.
+The reader translates every keyword *some* pamica backend can honor, and each
+consumer warns about what *it* cannot apply. That matters for the periodic
+output keywords, which are identity mappings (issue #312):
 
-``FORTRAN_UNSUPPORTED_KEYS`` lists the remaining 29 keywords the Fortran
-parser accepts (checkpoint warm-start, per-family EM freeze toggles, FIR/DFT
-pre-filtering, console reporting, ...) that this module does not translate --
-none has a pamica equivalent on any backend. These are *deliberately*
-unmapped, not missed, and ``read_fortran_param_file`` warns about them by
-name rather than dropping them in silence. A keyword absent from *both*
-dicts is not a Fortran keyword this module knows about at all (a typo, or a
+- ``writestep`` sets the checkpoint cadence on every array backend. The NumPy
+  backend writes its results to ``outdir`` in the Fortran layout. The PyTorch
+  and MLX backends write a reloadable state to ``fit``'s ``checkpoint_dir``;
+  without one, ``AMICA.fit`` names ``writestep`` in its "not applied" warning.
+- ``do_history``/``histstep`` (a separate copy of the parameters per snapshot)
+  exist only on the NumPy backend, so ``AMICA.fit`` always names them there.
+  PyTorch and MLX checkpoints already keep one file per iteration written.
+
+``fix_init`` is an identity mapping to every array backend's constructor
+keyword (issue #312).
+
+``FORTRAN_UNSUPPORTED_KEYS`` lists the remaining 28 keywords the Fortran
+parser accepts (warm-start file switches, per-family EM freeze toggles, FIR/DFT
+pre-filtering, console reporting, ...) that this module does not translate,
+each with its reason. A few have a pamica counterpart that a parameter file
+cannot express, such as ``fit(init_state=...)`` for the ``load_*`` switches.
+These are *deliberately* unmapped, not missed, and
+``read_fortran_param_file`` warns about them by name rather than dropping
+them in silence. A keyword absent from *both* dicts is not a Fortran keyword this module knows about at all (a typo, or a
 different ``amica15.f90`` revision than the one bundled here) and is also
 warned about, separately.
 
@@ -276,21 +280,23 @@ FORTRAN_TO_PAMICA_KEY: dict = {
     "scalestep": "scalestep",
     "invsigmax": "invsigmax",
     "invsigmin": "invsigmin",
-    # Reproducibility.
+    # Reproducibility and the deterministic start (issue #312).
     "seed": "seed",
-    # Periodic on-disk checkpointing: identity mappings (Fortran's own
-    # spelling matches pamica's, since only the legacy NumPy backend
-    # implements this mechanism today -- see the module docstring and
-    # issue #312 for the torch/MLX gap).
+    "fix_init": "fix_init",
+    # Periodic on-disk output: writestep on every array backend, the
+    # do_history snapshots on NumPy only (see the module docstring).
     "writestep": "writestep",
     "do_history": "do_history",
     "histstep": "histstep",
 }
 
+_USE_INIT_STATE = "reads a prior run's files; pass a saved state to fit(init_state=...)"
+
 # ---------------------------------------------------------------------------
-# Every other keyword the reference parser accepts, with no pamica
-# equivalent: DELIBERATELY unmapped, not missed. `read_fortran_param_file`
-# warns about these by name rather than dropping them in silence.
+# Every other keyword the reference parser accepts: DELIBERATELY unmapped, not
+# missed. Each value is the reason, which names the pamica counterpart if there
+# is one that a parameter file cannot express. `read_fortran_param_file` warns
+# about these by name rather than dropping them in silence.
 # ---------------------------------------------------------------------------
 
 FORTRAN_UNSUPPORTED_KEYS: dict = {
@@ -303,23 +309,25 @@ FORTRAN_UNSUPPORTED_KEYS: dict = {
     "dft_length": "DFT pre-filtering pipeline, not ported",
     # Threading: PyTorch manages its own thread pool.
     "max_threads": "Fortran thread-pool size; PyTorch manages its own threading",
-    # Checkpoint warm-start: Fortran can resume a run from a prior run's saved
-    # parameter files. pamica has no equivalent load path from a param file
-    # (AMICA.load restores its own saved state instead).
-    "load_rho": "checkpoint warm-start, not ported",
-    "load_rej": "checkpoint warm-start, not ported",
-    "load_A": "checkpoint warm-start, not ported",
-    "load_c": "checkpoint warm-start, not ported",
-    "load_comp_list": "checkpoint warm-start, not ported",
-    "load_all_param": "checkpoint warm-start, not ported",
-    "load_sphere": "checkpoint warm-start, not ported",
-    "load_mean": "checkpoint warm-start, not ported",
-    "load_mu": "checkpoint warm-start, not ported",
-    "load_beta": "checkpoint warm-start, not ported",
-    "load_alpha": "checkpoint warm-start, not ported",
-    "load_gm": "checkpoint warm-start, not ported",
+    # Warm-start switches: Fortran reads each named parameter from a prior run's
+    # output files in ``indir``. pamica warm-starts from a whole saved state
+    # passed to fit(init_state=...) instead (issue #312), which a parameter file
+    # cannot name; the sphere, mean and rejected samples are always recomputed.
+    "load_rho": _USE_INIT_STATE,
+    "load_rej": "rejected samples of a prior run; pamica starts rejection afresh",
+    "load_A": _USE_INIT_STATE,
+    "load_c": _USE_INIT_STATE,
+    "load_comp_list": _USE_INIT_STATE,
+    "load_all_param": _USE_INIT_STATE,
+    "load_sphere": "sphere of a prior run; pamica recomputes it from the data",
+    "load_mean": "mean of a prior run; pamica recomputes it from the data",
+    "load_mu": _USE_INIT_STATE,
+    "load_beta": _USE_INIT_STATE,
+    "load_alpha": _USE_INIT_STATE,
+    "load_gm": _USE_INIT_STATE,
     # Per-parameter-family EM freeze toggles: Fortran can hold a family fixed
-    # during EM; pamica exposes no equivalent per-family freeze knobs.
+    # during EM. A deliberate exclusion, not a gap (issue #312, recorded in
+    # docs/guides/amica-differences.md).
     "update_A": "per-family EM freeze toggle, not exposed",
     "update_c": "per-family EM freeze toggle, not exposed",
     "update_mu": "per-family EM freeze toggle, not exposed",
@@ -337,7 +345,6 @@ FORTRAN_UNSUPPORTED_KEYS: dict = {
     "write_LLt": "Fortran output-file toggle (per-sample log-likelihood dumps)",
     # Misc.
     "decwindow": "decrease-count window size; pamica exposes only max_decs/maxdecs",
-    "fix_init": "fixed initialization scheme, not ported",
 }
 
 # ---------------------------------------------------------------------------

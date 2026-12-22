@@ -98,7 +98,8 @@ import logging
 import math
 import time
 import zipfile
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import IO, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 # mlx ships as a compiled extension with no type stubs, so ty cannot resolve
 # it statically even when installed; scope the suppression to this one import.
@@ -111,7 +112,18 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
-from ..initialization import initial_mixing
+from ..initialization import (
+    checkpoint_state,
+    initial_beta,
+    initial_mixing,
+    initial_mu,
+    load_init_state,
+    prepare_checkpoint_dir,
+    restart_checkpoint_dir,
+    validate_fix_init,
+    warm_start_params,
+    write_checkpoint,
+)
 from ..metrics import mir as mir_metric
 from ..metrics import model_probability_from_loglik, pairwise_mi
 from ..numpy_impl.utils import identify_shared_components
@@ -378,6 +390,43 @@ def _saved_rates(extra: dict, owner: str) -> dict:
     return rates
 
 
+def _saved_nd_histories(
+    extra: dict, n_comps: int, owner: str
+) -> tuple[list[float], list[list[float]]]:
+    """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
+
+    Additive (issue #314): a payload written before it has neither key and loads
+    with empty histories. One key without the other, a value of the wrong type,
+    or sizes that disagree, means a corrupted payload.
+    """
+    if "nd_history" not in extra and "component_nd_history" not in extra:
+        return [], []
+    try:
+        saved = extra["nd_history"]
+        # Checked rather than left to float(), which accepts bools and the
+        # characters of a string such as "12".
+        if not isinstance(saved, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in saved
+        ):
+            raise TypeError("'nd_history' must be a list of numbers")
+        scalar = [float(v) for v in saved]
+        rows = np.array(extra["component_nd_history"], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"malformed {owner} state: extra fields 'nd_history' and "
+            f"'component_nd_history' must be numeric and saved together ({exc!r})"
+        ) from exc
+    # An empty history saved as nested lists (MLX) has lost its column count.
+    if not scalar and rows.shape == (0,):
+        return [], []
+    if rows.shape != (len(scalar), n_comps):
+        raise ValueError(
+            f"malformed {owner} state: restored 'component_nd_history' has shape "
+            f"{rows.shape}, expected {(len(scalar), n_comps)}"
+        )
+    return scalar, rows.tolist()
+
+
 class _UpdateStep(NamedTuple):
     """The mixing-matrix step one E-step implies, computed before the
     iteration's stopping checks and applied after them (the reference's
@@ -388,6 +437,7 @@ class _UpdateStep(NamedTuple):
     dAk: mx.array  # (n_comps, n_channels), before the lrate scaling
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
+    component_nd: mx.array  # (n_comps,), squared norm of each row of dAk
 
 
 class AMICAMLXNG:
@@ -673,6 +723,10 @@ class AMICAMLXNG:
         reference always does (it ignores ``scalestep``). Validated only when
         ``doscaling`` is on (an integer >= 1, or the constructor raises
         ``ValueError``); with ``doscaling`` off it is inert, never read.
+
+    ``fix_init`` (False) starts from the reference's deterministic
+    initialization instead of a random draw (issue #312), with AMICATorchNG's
+    semantics: see its docstring.
     """
 
     def __init__(
@@ -732,6 +786,7 @@ class AMICAMLXNG:
         n_restarts: int = restarts.DEFAULT_N_RESTARTS,
         restart_seeds: Optional[Sequence[int]] = None,
         keep_best: bool = True,
+        fix_init: bool = False,
     ):
         self.n_channels = n_channels
         # The input channel count, kept apart from n_channels, which
@@ -930,6 +985,14 @@ class AMICAMLXNG:
         self._restart_seeds = restarts.resolve_seeds(n_restarts, restart_seeds, seed)
         self.n_restarts = int(n_restarts)
         self.restart_seeds = None if restart_seeds is None else list(restart_seeds)
+        # The reference's deterministic start (issue #312, pamica.initialization).
+        self.fix_init = bool(fix_init)
+        validate_fix_init(
+            self.fix_init,
+            n_models=n_models,
+            n_restarts=self.n_restarts,
+            owner="AMICAMLXNG",
+        )
         # Per-restart records, set by fit(): index-aligned lists of the seed each
         # restart ran from, the log-likelihood it returned (NaN for a degenerate
         # restart) and why it stopped. A degenerate restart is excluded from
@@ -940,6 +1003,13 @@ class AMICAMLXNG:
 
         self.iteration = 0
         self.ll_history: list[float] = []
+        # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
+        # nd_history holds the scalar norm the min_nd checks read (Fortran
+        # ndtmpsum), _component_nd its per-component squared norms (Fortran
+        # nd(iter,:)), one row of Python floats per iteration, read through the
+        # component_nd_history property.
+        self.nd_history: list[float] = []
+        self._component_nd: list[list[float]] = []
         # Mutual Information Reduction (MIR) waypoint trajectory (issue
         # #137, epic #278 Phase 3/#289), populated by fit() when mir_step >
         # 0: (iteration, mir_nats, variance) tuples from the CURRENT
@@ -1156,18 +1226,15 @@ class AMICAMLXNG:
         # before the float32 cast; comp_list maps each (source, model) to its
         # component, a row of A (issue #334). Identical RNG draw order to
         # AMICATorchNG.
-        A_np = initial_mixing(rng, n, m)
+        A_np = initial_mixing(rng, n, m, fix_init=self.fix_init)
         comp_list_np = np.zeros((n, m), dtype=np.int64)
         for h in range(m):
             comp_list_np[:, h] = np.arange(h * n, (h + 1) * n)
 
-        mu_np = np.zeros((nmix, ncomp))
-        for k in range(ncomp):
-            mu_np[:, k] = np.linspace(-1, 1, nmix)
-            mu_np[:, k] += 0.05 * (1 - 2 * rng.rand(nmix))
+        mu_np = initial_mu(rng, nmix, ncomp, fix_init=self.fix_init)
 
         alpha_np = np.ones((nmix, ncomp)) / nmix
-        beta_np = np.ones((nmix, ncomp)) + 0.1 * (0.5 - rng.rand(nmix, ncomp))
+        beta_np = initial_beta(rng, nmix, ncomp, fix_init=self.fix_init)
         rho_np = self.rho0 * np.ones((nmix, ncomp))
 
         self.A = mx.array(A_np.astype(np.float32))
@@ -1201,6 +1268,35 @@ class AMICAMLXNG:
         self.rholrate_cap = self.rholrate0
         self.n_newton_fallbacks = 0
         self.iteration = 0
+        self._refresh_lgamma_table()
+        self._update_unmixing_matrices()
+
+    def _apply_init_state(self, state: dict) -> None:
+        """Replace the initial parameters with ``state``'s (issue #312), as
+        ``AMICATorchNG._apply_init_state`` does, cast to float32; then rebuild
+        the arrays this backend derives from them."""
+        assert self._sphere_np is not None
+        try:
+            params = warm_start_params(
+                state,
+                n=self.n_channels,
+                n_models=self.n_models,
+                n_mix=self.n_mix,
+                n_comps=self.n_comps,
+                pdftype=self.pdftype,
+                sphere=self._sphere_np,
+                owner="AMICAMLXNG",
+            )
+        except ValueError:
+            # The instance holds an untrained start by now, so it must not keep
+            # the healthy stop reason of an earlier fit.
+            self.stop_reason = restarts.ERROR_STOP_REASON
+            raise
+        for name, value in params.items():
+            dtype = self._INT_PARAM_DTYPES.get(name, np.float32)
+            setattr(self, name, mx.array(value.astype(dtype)))
+        used = np.isin(np.arange(self.n_comps), params["comp_list"])
+        self._comp_used_arr = mx.array(used)
         self._refresh_lgamma_table()
         self._update_unmixing_matrices()
 
@@ -1880,7 +1976,7 @@ class AMICAMLXNG:
             nd.sum() / (self.n_channels * mx.maximum(used_f.sum(), 1.0))
         )
 
-        return _UpdateStep(dAk, newton_active, no_newt)
+        return _UpdateStep(dAk, newton_active, no_newt, nd)
 
     def _update_parameters(
         self, acc: dict, n_samples: int, step: Optional[_UpdateStep] = None
@@ -2463,6 +2559,24 @@ class AMICAMLXNG:
         return self._sphere_pinv
 
     @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll_history``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (n_channels * n_used))``; a component
+        ``share_comps`` merged away reads 0. Like ``ll_history``, it is the true
+        trajectory, which a ``keep_best`` restore does not rewrite.
+        """
+        if not self._component_nd:
+            return np.empty((0, self.n_comps))
+        return np.array(self._component_nd, dtype=np.float64)
+
+    @property
     def comp_used(self) -> mx.array:
         """Boolean mask (n_comps,) of components still referenced by comp_list.
 
@@ -2541,6 +2655,7 @@ class AMICAMLXNG:
         "_comp_used_arr", "_lgamma_table", "_logdet_W", "_nd_arr",
         # ... the schedule/counters a fit mutates ...
         "iteration", "ll_history", "final_ll_", "stop_reason",
+        "nd_history", "_component_nd",
         "n_newton_fallbacks", "n_kurt_done",
         "lrate", "lrate_cap", "newtrate", "rholrate", "rholrate_cap",
         # ... the LLt stash and its materialized arrays (issue #157, epic
@@ -2594,6 +2709,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[Union[dict, str, Path]] = None,
+        checkpoint_dir: Optional[Union[str, Path]] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Fit the model, running ``n_restarts`` fits and keeping the best.
 
@@ -2616,14 +2734,36 @@ class AMICAMLXNG:
 
         ``mir_step``, as :meth:`_fit_once`, is passed through to every
         restart unchanged.
+
+        ``init_state``, ``checkpoint_dir`` and ``writestep`` (issue #312) are
+        ``AMICATorchNG.fit``'s: a warm start from an earlier fit's parameters,
+        and a checkpoint every ``writestep`` iterations. Checkpoints here are
+        ``checkpoint_iter_NNNNNN.npz`` files, which :meth:`load`, ``AMICA.load``
+        and ``init_state`` all read.
         """
         seeds = self._restart_seeds
+        start = (
+            None
+            if init_state is None
+            else load_init_state(init_state, n_restarts=len(seeds), owner="AMICAMLXNG")
+        )
+        directory = prepare_checkpoint_dir(
+            checkpoint_dir, writestep, owner="AMICAMLXNG"
+        )
         if len(seeds) == 1:
             # Single-restart path: seeds[0] IS self.seed unless the caller
             # passed an explicit one-element restart_seeds, so nothing here
             # perturbs the pre-#198 fit.
             self.seed = seeds[0]
-            self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+            self._fit_once(
+                X,
+                max_iter=max_iter,
+                verbose=verbose,
+                mir_step=mir_step,
+                init_state=start,
+                checkpoint_dir=directory,
+                writestep=writestep,
+            )
             self.restart_seeds_ = list(seeds)
             self.restart_lls_ = [
                 float("nan") if self.final_ll_ is None else float(self.final_ll_)
@@ -2638,7 +2778,14 @@ class AMICAMLXNG:
         for index, seed in enumerate(seeds):
             self.seed = seed
             try:
-                self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+                self._fit_once(
+                    X,
+                    max_iter=max_iter,
+                    verbose=verbose,
+                    mir_step=mir_step,
+                    checkpoint_dir=restart_checkpoint_dir(directory, index),
+                    writestep=writestep,
+                )
             except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # An ill-conditioned A makes _update_unmixing_matrices raise
                 # (the issue #274 condition-number guard, which replaced MLX's
@@ -2693,6 +2840,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[dict] = None,
+        checkpoint_dir: Optional[Path] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Run one fit (one initialization, one EM loop) -- what :meth:`fit`
         calls once per restart. ``X`` is ``(n_channels, n_samples)``.
@@ -2758,6 +2908,9 @@ class AMICAMLXNG:
         whose ``ValueError`` is caught and logged here rather than propagated
         (issue #283; issue #300 chose to keep that upfront-vs-downstream
         split).
+
+        ``init_state`` and ``checkpoint_dir`` arrive already read and checked by
+        :meth:`fit`: the state dict, and the directory this restart writes to.
         """
         if X.ndim != 2:
             raise ValueError(f"X must be 2D (n_channels, n_samples), got {X.shape}")
@@ -2797,9 +2950,15 @@ class AMICAMLXNG:
         X_t = self._preprocess(X)
         n_total = X_t.shape[1]
         self._initialize_parameters()
+        # Cleared before the warm start, so that a refused init_state does not
+        # leave an earlier fit's record beside the new, untrained parameters.
         self.ll_history = []
+        self.nd_history = []
+        self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.stop_reason = "max_iter"
         self.good_idx = mx.arange(n_total) if self.do_reject else None
 
@@ -2899,7 +3058,14 @@ class AMICAMLXNG:
             # The stash scatter (_accumulate_blocks) is part of the same lazy
             # graph as ll_arr, so materializing both here costs exactly the
             # one sync this line already paid -- not a second one (issue #157).
-            mx.eval(ll_arr, self._llt_logv, self._llt_ll, step.dAk, self._nd_arr)
+            mx.eval(
+                ll_arr,
+                self._llt_logv,
+                self._llt_ll,
+                step.dAk,
+                self._nd_arr,
+                step.component_nd,
+            )
             ll = float(ll_arr.item())
             if not math.isfinite(ll):
                 self.stop_reason = "nan_ll" if math.isnan(ll) else "singular_ll"
@@ -2924,6 +3090,9 @@ class AMICAMLXNG:
             # parameters whose (finite) likelihood was just recorded (as
             # AMICATorchNG does). Both were materialized with the likelihood.
             nd_now = self._ndtmpsum
+            assert nd_now is not None  # set by _update_direction
+            self.nd_history.append(nd_now)
+            self._component_nd.append(np.array(step.component_nd).tolist())
             if not (
                 nd_now is not None
                 and math.isfinite(nd_now)
@@ -3221,6 +3390,16 @@ class AMICAMLXNG:
             ):
                 self._identify_shared_comps()
                 self._update_unmixing_matrices()
+
+            # Periodic checkpoint (issue #312), where the reference writes its
+            # own: after the update and before rejection (amica15.f90:1122-1140).
+            if checkpoint_dir is not None and schedule.every(it, writestep):
+                write_checkpoint(
+                    checkpoint_dir,
+                    it,
+                    ".npz",
+                    lambda f: self._savez(f, checkpoint_state(self.state_dict())),
+                )
 
             # MIR waypoint (issue #137), following AMICATorchNG's idiom.
             # Computed from the CURRENT W/sphere (just rebuilt above by
@@ -4288,12 +4467,19 @@ class AMICAMLXNG:
             # falls back to the constructor default (True) -- no
             # format_version bump needed (same precedent as torch's #207).
             "keep_best": self.keep_best,
+            # Additive (issue #312): a payload without it was drawn at random.
+            "fix_init": self.fix_init,
         }
         params = {name: np.array(getattr(self, name)) for name in self._PARAM_ARRAYS}
         extra = {
             "sldet": float(self.sldet),
             "iteration": int(self.iteration),
             "ll_history": [float(v) for v in self.ll_history],
+            # Additive (issue #314), NOT in _EXTRA_KEYS, see
+            # _saved_nd_histories. Nested lists because save() JSON-encodes
+            # ``extra``.
+            "nd_history": [float(v) for v in self.nd_history],
+            "component_nd_history": self.component_nd_history.tolist(),
             "final_ll": None if self.final_ll_ is None else float(self.final_ll_),
             "stop_reason": self.stop_reason,
             "n_kurt_done": int(self.n_kurt_done),
@@ -4525,6 +4711,9 @@ class AMICAMLXNG:
         self.sldet = extra["sldet"]
         self.iteration = extra["iteration"]
         self.ll_history = list(extra["ll_history"])
+        self.nd_history, self._component_nd = _saved_nd_histories(
+            extra, self.n_comps, "AMICAMLXNG"
+        )
         self.final_ll_ = extra["final_ll"]
         self.stop_reason = extra["stop_reason"]
         self.n_kurt_done = extra["n_kurt_done"]
@@ -4585,9 +4774,14 @@ class AMICAMLXNG:
         refusal guards as :meth:`state_dict` (unfitted, degenerate, or
         non-finite parameters).
         """
-        state = self.state_dict()
+        self._savez(filepath, self.state_dict())
+
+    @staticmethod
+    def _savez(file: Union[str, IO[bytes]], state: dict) -> None:
+        """Write a :meth:`state_dict` to a path or an open binary file, for
+        :meth:`save` and the periodic checkpoints."""
         np.savez_compressed(
-            filepath,
+            file,
             format_version=state["format_version"],
             config=json.dumps(state["config"]),
             extra=json.dumps(state["extra"]),
