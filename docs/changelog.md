@@ -110,6 +110,18 @@ so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the r
 and it skips the comparison with a warning when it finds neither.
 In a source checkout, `validate_implementations.py` still works with the same options and imports.
 
+**The validation harness now also compares pamica with the Fortran reference from a shared starting point (issue #359).**
+pamica and the reference draw their starts from different random generators,
+so the log-likelihood (LL) difference the harness reported included the spread between starting points.
+The harness now runs the reference a second time from pamica's initial state,
+and each report ends with a section that shows both comparisons.
+For PyTorch on the bundled sample (100 iterations, seed 42, v0.3.3 native binary),
+the LL difference is 2.7e-4 from independent starts and 1.6e-6 from the shared one, where the mean matched component correlation is 0.99999993.
+A 100-iteration report also quotes the standard deviation of the reference's own final LL over eight seeds, 2.6e-4.
+The extra reference run takes about 10 seconds; pass `--no-shared-start` to skip it.
+Existing options and exit codes are unchanged.
+The [validation guide](guides/validation.md#shared-start-comparison) has the details.
+
 ### EEGPrep plugin
 
 **EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
