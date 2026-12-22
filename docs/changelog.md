@@ -67,6 +67,16 @@ so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the r
 and it skips the comparison with a warning when it finds neither.
 In a source checkout, `validate_implementations.py` still works with the same options and imports.
 
+### Performance
+
+**Outlier rejection on the PyTorch backend no longer scores the data a second time.**
+With `do_reject=True`, each rejection pass ran an extra forward pass over the retained samples
+to compute the log-likelihoods it thresholds.
+It now reads the values that iteration's expectation step stored, as the NumPy and MLX backends already do (issue #298).
+On the bundled sample EEG data, with one and two models, the rejected samples, the log-likelihood trajectory
+and the fitted parameters are bit-identical to before (up to 20 iterations with five rejection passes;
+float64 on the CPU, float32 on the CPU and an Apple GPU).
+
 ### Persistence and exports
 
 **Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**
