@@ -65,7 +65,7 @@ but parity with the reference has not yet been measured on MEG.
 `pamica` is designed to work alongside the reference Fortran AMICA used with EEGLAB [@delorme2004eeglab]:
 it keeps the same output format, adds a Python API with GPU support,
 and can run the reference Fortran itself through a bundled dependency-free native build.
-Three other Python AMICA reimplementations have appeared as of August 2026 [@huberty2025amicapython; @esmaeili2025amica; @herforth2026pyamica], oriented toward MNE-Python;
+Three other Python AMICA reimplementations have appeared as of August 2026 [@huberty2025amicapython; @esmaeili2025jamica; @herforth2026pyamica], oriented toward MNE-Python;
 `pamica` adds a scikit-learn-style array API, output in EEGLAB's exact on-disk layout, an MLX backend, and an optional MNE-Python wrapper.
 Its validation includes score functions checked against the literal Fortran expressions to floating-point resolution,
 and a distributional comparison for the non-identifiable multi-model case.
