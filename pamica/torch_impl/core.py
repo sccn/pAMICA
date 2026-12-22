@@ -342,6 +342,43 @@ def _saved_rates(extra: dict, owner: str) -> dict:
     return rates
 
 
+def _saved_nd_histories(
+    extra: dict, n_comps: int, owner: str
+) -> tuple[list[float], list[list[float]]]:
+    """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
+
+    Additive (issue #314): a payload written before it has neither key and loads
+    with empty histories. One key without the other, a value of the wrong type,
+    or sizes that disagree, means a corrupted payload.
+    """
+    if "nd_history" not in extra and "component_nd_history" not in extra:
+        return [], []
+    try:
+        saved = extra["nd_history"]
+        # Checked rather than left to float(), which accepts bools and the
+        # characters of a string such as "12".
+        if not isinstance(saved, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in saved
+        ):
+            raise TypeError("'nd_history' must be a list of numbers")
+        scalar = [float(v) for v in saved]
+        rows = np.array(extra["component_nd_history"], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"malformed {owner} state: extra fields 'nd_history' and "
+            f"'component_nd_history' must be numeric and saved together ({exc!r})"
+        ) from exc
+    # An empty history saved as nested lists (MLX) has lost its column count.
+    if not scalar and rows.shape == (0,):
+        return [], []
+    if rows.shape != (len(scalar), n_comps):
+        raise ValueError(
+            f"malformed {owner} state: restored 'component_nd_history' has shape "
+            f"{rows.shape}, expected {(len(scalar), n_comps)}"
+        )
+    return scalar, rows.tolist()
+
+
 class _UpdateStep(NamedTuple):
     """The mixing-matrix step one E-step implies, computed before the
     iteration's stopping checks and applied after them.
@@ -355,6 +392,7 @@ class _UpdateStep(NamedTuple):
     dAk: torch.Tensor  # (n_comps, n_channels), before the lrate scaling
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
+    component_nd: torch.Tensor  # (n_comps,), squared norm of each row of dAk
 
 
 class AMICATorchNG:
@@ -1012,6 +1050,13 @@ class AMICATorchNG:
 
         self.iteration = 0
         self.ll_history: list[float] = []
+        # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
+        # nd_history holds the scalar norm the min_nd checks read (Fortran
+        # ndtmpsum), _component_nd its per-component squared norms (Fortran
+        # nd(iter,:)), one row of Python floats per iteration, read through the
+        # component_nd_history property.
+        self.nd_history: list[float] = []
+        self._component_nd: list[list[float]] = []
         # Log-likelihood of the *returned* parameters (issue #51). With
         # keep_best, ``ll_history`` stays the true per-iteration trajectory
         # (which can include a late overshoot), while ``final_ll_`` is the LL of
@@ -1873,7 +1918,7 @@ class AMICATorchNG:
                 nd[comp_used_mask].sum() / (self.n_channels * max(n_used, 1))
             ).item()
         )
-        return _UpdateStep(dAk, newton_active, no_newt)
+        return _UpdateStep(dAk, newton_active, no_newt, nd)
 
     def _update_parameters(
         self,
@@ -2271,6 +2316,24 @@ class AMICATorchNG:
         return self._sphere_pinv
 
     @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll_history``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (n_channels * n_used))``; a component
+        ``share_comps`` merged away reads 0. Like ``ll_history``, it is the true
+        trajectory, which a ``keep_best`` restore does not rewrite.
+        """
+        if not self._component_nd:
+            return np.empty((0, self.n_comps))
+        return np.array(self._component_nd, dtype=np.float64)
+
+    @property
     def comp_used(self) -> torch.Tensor:
         """Boolean mask (n_comps,) of components still referenced by comp_list.
 
@@ -2409,6 +2472,7 @@ class AMICATorchNG:
         "A", "W", "c", "mu", "alpha", "beta", "rho", "gm", "comp_list", "pdtype",
         # ... the schedule/counters a fit mutates (the state_dict extras) ...
         "iteration", "ll_history", "final_ll_", "stop_reason", "mir_history_",
+        "nd_history", "_component_nd",
         "n_newton_fallbacks", "n_kurt_done", "numrej", "good_idx", "_ndtmpsum",
         "lrate", "lrate_cap", "newtrate", "rholrate", "rholrate_cap",
         # ... the LLt stash and its materialized arrays (issue #157) ...
@@ -2768,6 +2832,8 @@ class AMICATorchNG:
 
         self._initialize_parameters()
         self.ll_history = []
+        self.nd_history = []
+        self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
         self.n_newton_fallbacks = 0
@@ -2884,6 +2950,9 @@ class AMICATorchNG:
                 best_snapshot = self._snapshot_params()
 
             self.ll_history.append(ll)
+            assert self._ndtmpsum is not None  # set by _update_direction
+            self.nd_history.append(self._ndtmpsum)
+            self._component_nd.append(step.component_nd.tolist())
 
             # A non-finite step or norm would pass both gradient-norm checks
             # below (NaN <= min_nd is False) and then be applied, so stop on it
@@ -4249,6 +4318,8 @@ class AMICATorchNG:
             "sldet": float(self.sldet),
             "iteration": int(self.iteration),
             "ll_history": [float(v) for v in self.ll_history],
+            "nd_history": [float(v) for v in self.nd_history],
+            "component_nd_history": torch.from_numpy(self.component_nd_history),
             "final_ll": None if self.final_ll_ is None else float(self.final_ll_),
             "stop_reason": self.stop_reason,
             "n_newton_fallbacks": int(self.n_newton_fallbacks),
@@ -4386,6 +4457,9 @@ class AMICATorchNG:
         self.sldet = extra["sldet"]
         self.iteration = extra["iteration"]
         self.ll_history = list(extra["ll_history"])
+        self.nd_history, self._component_nd = _saved_nd_histories(
+            extra, self.n_comps, "AMICATorchNG"
+        )
         self.final_ll_ = extra["final_ll"]
         self.stop_reason = extra["stop_reason"]
         self.n_newton_fallbacks = extra["n_newton_fallbacks"]

@@ -378,6 +378,43 @@ def _saved_rates(extra: dict, owner: str) -> dict:
     return rates
 
 
+def _saved_nd_histories(
+    extra: dict, n_comps: int, owner: str
+) -> tuple[list[float], list[list[float]]]:
+    """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
+
+    Additive (issue #314): a payload written before it has neither key and loads
+    with empty histories. One key without the other, a value of the wrong type,
+    or sizes that disagree, means a corrupted payload.
+    """
+    if "nd_history" not in extra and "component_nd_history" not in extra:
+        return [], []
+    try:
+        saved = extra["nd_history"]
+        # Checked rather than left to float(), which accepts bools and the
+        # characters of a string such as "12".
+        if not isinstance(saved, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in saved
+        ):
+            raise TypeError("'nd_history' must be a list of numbers")
+        scalar = [float(v) for v in saved]
+        rows = np.array(extra["component_nd_history"], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"malformed {owner} state: extra fields 'nd_history' and "
+            f"'component_nd_history' must be numeric and saved together ({exc!r})"
+        ) from exc
+    # An empty history saved as nested lists (MLX) has lost its column count.
+    if not scalar and rows.shape == (0,):
+        return [], []
+    if rows.shape != (len(scalar), n_comps):
+        raise ValueError(
+            f"malformed {owner} state: restored 'component_nd_history' has shape "
+            f"{rows.shape}, expected {(len(scalar), n_comps)}"
+        )
+    return scalar, rows.tolist()
+
+
 class _UpdateStep(NamedTuple):
     """The mixing-matrix step one E-step implies, computed before the
     iteration's stopping checks and applied after them (the reference's
@@ -388,6 +425,7 @@ class _UpdateStep(NamedTuple):
     dAk: mx.array  # (n_comps, n_channels), before the lrate scaling
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
+    component_nd: mx.array  # (n_comps,), squared norm of each row of dAk
 
 
 class AMICAMLXNG:
@@ -940,6 +978,13 @@ class AMICAMLXNG:
 
         self.iteration = 0
         self.ll_history: list[float] = []
+        # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
+        # nd_history holds the scalar norm the min_nd checks read (Fortran
+        # ndtmpsum), _component_nd its per-component squared norms (Fortran
+        # nd(iter,:)), one row of Python floats per iteration, read through the
+        # component_nd_history property.
+        self.nd_history: list[float] = []
+        self._component_nd: list[list[float]] = []
         # Mutual Information Reduction (MIR) waypoint trajectory (issue
         # #137, epic #278 Phase 3/#289), populated by fit() when mir_step >
         # 0: (iteration, mir_nats, variance) tuples from the CURRENT
@@ -1880,7 +1925,7 @@ class AMICAMLXNG:
             nd.sum() / (self.n_channels * mx.maximum(used_f.sum(), 1.0))
         )
 
-        return _UpdateStep(dAk, newton_active, no_newt)
+        return _UpdateStep(dAk, newton_active, no_newt, nd)
 
     def _update_parameters(
         self, acc: dict, n_samples: int, step: Optional[_UpdateStep] = None
@@ -2463,6 +2508,24 @@ class AMICAMLXNG:
         return self._sphere_pinv
 
     @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll_history``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (n_channels * n_used))``; a component
+        ``share_comps`` merged away reads 0. Like ``ll_history``, it is the true
+        trajectory, which a ``keep_best`` restore does not rewrite.
+        """
+        if not self._component_nd:
+            return np.empty((0, self.n_comps))
+        return np.array(self._component_nd, dtype=np.float64)
+
+    @property
     def comp_used(self) -> mx.array:
         """Boolean mask (n_comps,) of components still referenced by comp_list.
 
@@ -2541,6 +2604,7 @@ class AMICAMLXNG:
         "_comp_used_arr", "_lgamma_table", "_logdet_W", "_nd_arr",
         # ... the schedule/counters a fit mutates ...
         "iteration", "ll_history", "final_ll_", "stop_reason",
+        "nd_history", "_component_nd",
         "n_newton_fallbacks", "n_kurt_done",
         "lrate", "lrate_cap", "newtrate", "rholrate", "rholrate_cap",
         # ... the LLt stash and its materialized arrays (issue #157, epic
@@ -2798,6 +2862,8 @@ class AMICAMLXNG:
         n_total = X_t.shape[1]
         self._initialize_parameters()
         self.ll_history = []
+        self.nd_history = []
+        self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
         self.stop_reason = "max_iter"
@@ -2899,7 +2965,14 @@ class AMICAMLXNG:
             # The stash scatter (_accumulate_blocks) is part of the same lazy
             # graph as ll_arr, so materializing both here costs exactly the
             # one sync this line already paid -- not a second one (issue #157).
-            mx.eval(ll_arr, self._llt_logv, self._llt_ll, step.dAk, self._nd_arr)
+            mx.eval(
+                ll_arr,
+                self._llt_logv,
+                self._llt_ll,
+                step.dAk,
+                self._nd_arr,
+                step.component_nd,
+            )
             ll = float(ll_arr.item())
             if not math.isfinite(ll):
                 self.stop_reason = "nan_ll" if math.isnan(ll) else "singular_ll"
@@ -2924,6 +2997,9 @@ class AMICAMLXNG:
             # parameters whose (finite) likelihood was just recorded (as
             # AMICATorchNG does). Both were materialized with the likelihood.
             nd_now = self._ndtmpsum
+            assert nd_now is not None  # set by _update_direction
+            self.nd_history.append(nd_now)
+            self._component_nd.append(np.array(step.component_nd).tolist())
             if not (
                 nd_now is not None
                 and math.isfinite(nd_now)
@@ -4294,6 +4370,11 @@ class AMICAMLXNG:
             "sldet": float(self.sldet),
             "iteration": int(self.iteration),
             "ll_history": [float(v) for v in self.ll_history],
+            # Additive (issue #314), NOT in _EXTRA_KEYS, see
+            # _saved_nd_histories. Nested lists because save() JSON-encodes
+            # ``extra``.
+            "nd_history": [float(v) for v in self.nd_history],
+            "component_nd_history": self.component_nd_history.tolist(),
             "final_ll": None if self.final_ll_ is None else float(self.final_ll_),
             "stop_reason": self.stop_reason,
             "n_kurt_done": int(self.n_kurt_done),
@@ -4525,6 +4606,9 @@ class AMICAMLXNG:
         self.sldet = extra["sldet"]
         self.iteration = extra["iteration"]
         self.ll_history = list(extra["ll_history"])
+        self.nd_history, self._component_nd = _saved_nd_histories(
+            extra, self.n_comps, "AMICAMLXNG"
+        )
         self.final_ll_ = extra["final_ll"]
         self.stop_reason = extra["stop_reason"]
         self.n_kurt_done = extra["n_kurt_done"]

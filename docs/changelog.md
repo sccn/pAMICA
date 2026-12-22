@@ -47,6 +47,19 @@ A long float32 fit can therefore take more iterations; pass a larger `min_dll`, 
 float64 fits, the default on the PyTorch and NumPy backends, are bit-identical to before.
 The [differences guide](guides/amica-differences.md#float32-fits-ignore-decreases-within-rounding-error-issue-362) has the details.
 
+### Convergence diagnostics
+
+**Every fit now records the gradient norm of each component at each iteration, on the PyTorch, NumPy and MLX backends (issue #314).**
+The values show which components are still moving when a fit stops; the reference writes them only with its `write_nd` option.
+`AMICA` exposes them as `component_nd_history_`, an array of shape `(n_iters, n_comps)` holding squared norms,
+beside `nd_history_`, the overall norm that the `min_nd` stop reads.
+The backend classes call them `component_nd_history` and `nd_history`; `AMICA_NumPy.nd` is unchanged.
+Both are saved with the model.
+They are `None` on `AMICA` before a fit, after a degenerate fit, and for a model saved by an earlier version.
+Fits themselves are bit-identical to before, and existing code needs no change.
+The reference's `out.txt` run log has no file counterpart on the PyTorch and MLX backends;
+the [differences guide](guides/amica-differences.md#the-run-log-is-kept-in-memory-issue-314) lists what replaces it.
+
 ### Native binary
 
 **`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**
