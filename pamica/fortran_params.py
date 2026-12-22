@@ -293,9 +293,10 @@ FORTRAN_TO_PAMICA_KEY: dict = {
 _USE_INIT_STATE = "reads a prior run's files; pass a saved state to fit(init_state=...)"
 
 # ---------------------------------------------------------------------------
-# Every other keyword the reference parser accepts, with no pamica
-# equivalent: DELIBERATELY unmapped, not missed. `read_fortran_param_file`
-# warns about these by name rather than dropping them in silence.
+# Every other keyword the reference parser accepts: DELIBERATELY unmapped, not
+# missed. Each value is the reason, which names the pamica counterpart if there
+# is one that a parameter file cannot express. `read_fortran_param_file` warns
+# about these by name rather than dropping them in silence.
 # ---------------------------------------------------------------------------
 
 FORTRAN_UNSUPPORTED_KEYS: dict = {

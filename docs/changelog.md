@@ -77,7 +77,7 @@ Default fits are bit-identical to before, and existing code needs no change.
 
 **`fix_init=True` starts a fit from fixed parameters, so the result does not depend on the seed (issue #312).**
 It is a new constructor option on every array backend and works through `AMICA.fit` and parameter files, where `fix_init` used to be dropped with a warning.
-The Fortran binary's own `fix_init` reads an array before assigning it and can end in NaN;
+The Fortran binary's own `fix_init` reads an array before assigning it and can end in not a number (NaN);
 pamica uses the values its source assigns.
 With several models, a fixed start leaves them all identical, and pamica logs a warning.
 
