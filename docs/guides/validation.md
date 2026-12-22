@@ -31,22 +31,26 @@ Throughout, IC abbreviates independent component and LL log-likelihood.
 
 ## The validation harness
 
-`validate_implementations.py` runs pamica's backends and the Fortran reference binary on the bundled sample EEG,
+`python -m pamica.validate` runs pamica's backends and the Fortran reference binary on the bundled sample EEG,
 matches components across implementations with the Hungarian algorithm,
 and reports log-likelihood and per-component correlation. It always uses real sample data and the Fortran binary, never synthetic data.
 Conformity with Fortran is measured with two metrics used throughout this page: Hungarian-matched component correlation,
-and the Amari distance (`amari_distance` in `validate_implementations.py`),
+and the Amari distance (`amari_distance` in `pamica.validate`),
 a standard unmixing-matrix comparison metric (Amari, Cichocki & Yang, 1996) that is permutation- and scale-invariant by construction and so needs no assignment step.
+
+The harness and the sample EEG are part of the installed package in versions after 0.4.0 (issue #363), so no source checkout is needed.
+In a checkout, `validate_implementations.py` is the same harness with the same options,
+and the commands on this page that name it work with either form.
 
 ### Running it per backend
 
 `--backend` selects which pamica backends are compared against the reference (issue #315):
 
 ```bash
-uv run python validate_implementations.py                  # PyTorch only (the default)
-uv run python validate_implementations.py --backend numpy  # the legacy NumPy backend
-uv run python validate_implementations.py --backend mlx    # Apple Silicon; needs `uv sync --extra mlx`
-uv run python validate_implementations.py --backend all    # torch, numpy and mlx
+uv run python -m pamica.validate                  # PyTorch only (the default)
+uv run python -m pamica.validate --backend numpy  # the legacy NumPy backend
+uv run python -m pamica.validate --backend mlx    # Apple Silicon; needs the `mlx` extra
+uv run python -m pamica.validate --backend all    # torch, numpy and mlx
 ```
 
 A comma-separated list such as `--backend torch,mlx` also works.
@@ -83,6 +87,8 @@ The reference binary is resolved as before:
 by default the native engine (`PAMICA_NATIVE_BINARY`, or the newest release's binary for the host, cached by release tag),
 falling back, with a warning, to the bundled macOS x86_64 `amica15mac`, which cannot be seeded;
 `--fortran-binary PATH` runs a specific binary.
+`amica15mac` is in the source repository only.
+An installed pamica that finds no native engine warns, skips the comparison and reports the pamica backends alone.
 
 ### Parity rows per backend
 

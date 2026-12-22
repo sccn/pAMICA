@@ -1,7 +1,12 @@
 # Sample data and reference artifacts: provenance and licenses
 
 The files in this directory are third-party artifacts bundled solely to validate pamica against the reference Adaptive Mixture Independent Component Analysis (AMICA) implementation.
-They are used for testing and documentation and are not part of the installable `pamica` package.
+They are used for testing, documentation and the validation harness (`python -m pamica.validate`).
+
+The installable `pamica` package (the wheel) includes the electroencephalography (EEG) sample and its parameter files,
+`eeglab_data.fdt`, `eeglab_data.set`, `input.param` and `sample_params.json`, together with this file.
+Everything else listed below is in the source repository only:
+the `amica15mac` binary, the Fortran sources, `loadmodout15.m`, `amicaout/` and `pyresults/`.
 
 - **`amica15mac`** - the reference AMICA binary (macOS x86_64), compiled from the
   AMICA source distributed by the Swartz Center for Computational Neuroscience
