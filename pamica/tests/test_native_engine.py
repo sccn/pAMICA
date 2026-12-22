@@ -8,13 +8,15 @@ locally); the E2E tests skip cleanly when it is absent.
 
 import hashlib
 import os
+import re
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from pamica import AMICANative
-from pamica.native import resolver
+from pamica.native import engine, resolver
 from pamica.numpy_impl.data import load_data_file
 
 SAMPLE = Path(__file__).resolve().parents[1] / "sample_data"
@@ -130,6 +132,59 @@ def test_resolve_bad_checksum_does_not_poison_cache(monkeypatch, tmp_path):
 
 
 # --------------------------------------------------------------------------
+# Thread count written to input.param (no binary needed, issue #358)
+# --------------------------------------------------------------------------
+def _written_param(
+    eng: AMICANative, n_samples: int = 30504, **fit_params: object
+) -> dict[str, str]:
+    """The key/value pairs ``eng.fit(X, **fit_params)`` writes to input.param
+    for 32-channel data of ``n_samples``, parsed from the rendered text."""
+    text = engine._render_param(eng._input_params(32, n_samples, fit_params))
+    return dict(line.split(" ", 1) for line in text.splitlines())
+
+
+def test_native_threads_sets_max_threads():
+    """The binary takes its thread count from max_threads alone
+    (omp_set_num_threads, amica15.f90:95-100), so ``threads`` must reach it."""
+    assert _written_param(AMICANative())["max_threads"] == "10"
+    written = _written_param(AMICANative(threads=2))
+    assert written["max_threads"] == "2"
+    # The default per-thread block follows the thread count, so the binary's
+    # whole block stays pamica's 8192 samples.
+    assert written["block_size"] == "4096"
+    assert _written_param(AMICANative(max_threads=4))["max_threads"] == "4"
+
+
+@pytest.mark.parametrize("max_threads", [4, "4"])
+def test_native_threads_accepts_equal_max_threads(max_threads):
+    """benchmarks/reproduce_table1.py passes both, with equal values; a value
+    copied from an input.param file arrives as text."""
+    eng = AMICANative(threads=4, max_threads=max_threads)
+    assert _written_param(eng)["max_threads"] == "4"
+    fit_time = _written_param(AMICANative(threads=4), max_threads=max_threads)
+    assert fit_time["max_threads"] == "4"
+
+
+def test_native_threads_conflicting_max_threads_raises():
+    with pytest.raises(ValueError, match="threads=2 .*max_threads=4"):
+        AMICANative(threads=2, max_threads=4)
+    # The same conflict can arrive through fit()'s keywords.
+    with pytest.raises(ValueError, match="threads=2 .*max_threads=4"):
+        AMICANative(threads=2).fit(np.zeros((4, 100)), max_threads=4)
+
+
+@pytest.mark.parametrize("threads", [0, -1, 2.0, "2", True])
+def test_native_threads_must_be_a_positive_integer(threads):
+    with pytest.raises(ValueError, match="threads must be a positive integer"):
+        AMICANative(threads=threads)
+
+
+@pytest.mark.parametrize("threads", [3, np.int64(3)])
+def test_native_threads_accepts_python_and_numpy_integers(threads):
+    assert _written_param(AMICANative(threads=threads))["max_threads"] == "3"
+
+
+# --------------------------------------------------------------------------
 # Engine end-to-end (real binary required)
 # --------------------------------------------------------------------------
 requires_binary = pytest.mark.skipif(
@@ -161,6 +216,34 @@ def test_native_engine_runs_and_produces_amica_output(real_data):
     sources = eng.transform(real_data)
     assert sources.shape == (32, real_data.shape[1])
     assert np.all(np.isfinite(sources))
+
+
+@requires_binary
+def test_native_engine_threads_sets_the_binarys_thread_count(real_data, monkeypatch):
+    """The binary itself reports the count ``threads`` asked for (issue #358).
+
+    ``subprocess.run`` is wrapped, not replaced: the real binary runs and the
+    wrapper keeps the input.param it read, its environment and its stdout,
+    which the engine discards after a successful run.
+    """
+    runs = []
+    real_run = subprocess.run
+
+    def recording_run(*args, **kwargs):
+        param_text = (kwargs["cwd"] / "input.param").read_text()
+        proc = real_run(*args, **kwargs)
+        runs.append((param_text, kwargs["env"], proc.stdout))
+        return proc
+
+    monkeypatch.setattr(engine.subprocess, "run", recording_run)
+    AMICANative(binary=_BINARY, max_iter=2, threads=2).fit(real_data)
+
+    ((param_text, env, stdout),) = runs
+    assert "max_threads 2" in param_text.splitlines()
+    assert env["OMP_NUM_THREADS"] == "2"
+    using = re.search(r"using\s+(\d+)\s+threads", stdout)
+    assert using is not None, stdout[:2000]
+    assert int(using.group(1)) == 2
 
 
 @requires_binary
@@ -231,11 +314,13 @@ def test_native_engine_param_aliases_and_multimodel(real_data):
 def test_native_engine_degenerate_fit_raises_clearly(real_data):
     # A run that ends with non-finite weights must be reported as a degenerate
     # fit, not let loadmodout's pinv raise an opaque SVD error (cf. the #50
-    # degenerate-fit contract). block_size=512 on 2048 samples produces one:
-    # the binary runs 2048 // (max_threads * 512) = 0 blocks and writes NaN
-    # weights (issue #292). The engine's own default block leaves it a block
-    # (issue #354), so this test pins the value that fails.
-    eng = AMICANative(binary=_BINARY, n_models=2, max_iter=3, threads=2, block_size=512)
+    # degenerate-fit contract). Two threads of 2048 samples each on 2048 samples
+    # produce one: the binary runs 2048 // (max_threads * block_size) = 0 blocks
+    # and writes NaN weights (issue #292). The engine's own default block leaves
+    # it a block (issue #354), so this test pins the value that fails.
+    eng = AMICANative(
+        binary=_BINARY, n_models=2, max_iter=3, threads=2, block_size=2048
+    )
     with pytest.raises(RuntimeError, match="degenerate"):
         eng.fit(real_data[:, :2048])
 
