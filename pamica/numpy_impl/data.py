@@ -24,6 +24,8 @@ import numpy.typing as npt
 from pathlib import Path
 from typing import List, Tuple, Optional, Union
 
+from ..channel_scaling import variance_normalization
+
 
 def load_data_file(
     filepath: Union[str, Path],
@@ -134,7 +136,8 @@ def preprocess_data(
     do_mean : bool
         Whether to remove mean
     do_sphere : bool
-        Whether to perform sphering
+        Whether to perform sphering. If False, each channel is divided by its
+        standard deviation instead, as in the reference (issue #328)
     do_approx_sphere : bool
         Whether to use approximate sphering
     pcakeep : int, optional
@@ -149,7 +152,8 @@ def preprocess_data(
     mean : ndarray
         Data mean (or zeros if do_mean=False)
     sphere : ndarray
-        Sphering matrix (or identity if do_sphere=False)
+        Sphering matrix (or the diagonal variance normalization if
+        do_sphere=False; see :mod:`pamica.channel_scaling`)
     """
     data_dim = data.shape[0]
 
@@ -195,7 +199,10 @@ def preprocess_data(
         # Apply sphering
         data = np.dot(sphere, data)
     else:
-        sphere = np.eye(data_dim)
+        # The reference still divides each channel by its standard deviation
+        # (amica15.f90:516-526, issue #328).
+        sphere, _ = variance_normalization(data)
+        data = np.dot(sphere, data)
 
     return data, mean, sphere
 

@@ -284,7 +284,11 @@ def test_do_sphere_false_ignores_the_request_with_one_warning(
     ]
     assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
     assert n == NW
-    np.testing.assert_array_equal(sphere, np.eye(NW))
+    # The reference's no-sphere branch divides each channel by its standard
+    # deviation (amica15.f90:516-526, issue #328). MLX's copy here is float32.
+    expected = np.diag(1.0 / X.std(axis=1))
+    rtol = MLX_F32_RTOL if backend == "mlx" else 1e-11
+    np.testing.assert_allclose(sphere, expected, rtol=rtol, atol=0)
 
 
 # --- (d): an invalid request fails at construction on every backend ----------
