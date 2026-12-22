@@ -10,12 +10,13 @@ and multi-model but has no component sharing yet, so it is excluded only from th
 source, validated single-model in Phase 1 with component sharing off -- see
 `benchmarks/fortran/README.md` to build it).
 
-**`native-fortran-f64` result caveat:** every other backend fixes `seed=42`, so its
-`final_ll` is reproducible and directly comparable across backends and repeats. amica seeds
-its random init from the wall clock (non-reproducible run-to-run), so the native-Fortran
-`final_ll` is drawn from a different basin each invocation and can differ from the others by
-more than the fixed-seed backends differ among themselves. Treat that column as a sanity
-check (same ballpark), not a fixed-seed parity number; the `ms/iter` timing is unaffected.
+**`native-fortran-f64` result caveat:** every backend runs with `seed=42`, the native binary through its own
+`seed` setting (issue #360), so each `final_ll` is reproducible for a given thread count.
+The array backends turn that seed into the same start.
+The binary draws its start from a different random generator,
+so its `final_ll` can differ from the others by more than they differ among themselves.
+Treat that column as a sanity check (same ballpark) and compare implementations from a shared start instead
+(`python -m pamica.validate`); the `ms/iter` timing is unaffected.
 
 ## Data (real, not committed)
 

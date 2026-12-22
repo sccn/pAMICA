@@ -29,7 +29,7 @@ This backend implements only the generalized-Gaussian source density
 (`pdftype=0`); `AMICA_NumPy(pdftype=...)` with any other value raises
 `NotImplementedError` at construction instead of silently doing nothing.
 It also has no best-iterate safeguard (`keep_best`), Mutual Information Reduction (MIR) diagnostic,
-`variance_order` or per-sample scoring accessors, and a second `fit` on the same instance continues from the first;
+or per-sample scoring accessors, and a second `fit` on the same instance continues from the first;
 see the [backend-differences table](../guides/amica-differences.md#backend-differences).
 
 `AMICA_NumPy(**kwargs)` rejects a keyword argument it does not recognize

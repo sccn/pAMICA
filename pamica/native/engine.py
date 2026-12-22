@@ -40,7 +40,6 @@ _NATIVE_ONLY_PARAMS: dict[str, object] = {
     "write_nd": 0,
     "write_LLt": 1,
     "decwindow": 1,
-    "fix_init": 0,
     "update_A": 1,
     "update_c": 1,
     "update_gm": 1,
@@ -121,6 +120,48 @@ def _fmt(v: object) -> str:
     return str(v)
 
 
+def _thread_count(
+    value: object, name: str = "threads", *, allow_text: bool = False
+) -> int:
+    """``value`` as an ``int``, or a ``ValueError`` if it is not a positive
+    integer. ``name`` is the setting's name in that error. With ``allow_text``,
+    ASCII decimal text such as ``"4"`` also counts, since a ``max_threads`` read
+    from an ``input.param`` file arrives as text."""
+    count: int | None = None
+    if allow_text and isinstance(value, str) and value.isascii() and value.isdecimal():
+        count = int(value)
+    elif isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+        count = int(value)
+    if count is None or count < 1:
+        raise ValueError(f"{name} must be a positive integer; got {value!r}")
+    return count
+
+
+def _check_block_size(block_size: int, max_threads: int, n_samples: int) -> None:
+    """Raise if the binary would run no block at all (issue #292).
+
+    It runs ``n_samples // (max_threads * block_size)`` blocks per iteration
+    (amica15.f90:1215-1227). With none it still exits 0, after reporting a
+    log-likelihood of 0 and writing NaN weights.
+    """
+    if max_threads * block_size <= n_samples:
+        return
+    if n_samples < max_threads:
+        remedy = f"Use at most {n_samples} threads"
+    else:
+        remedy = (
+            f"Use block_size <= {n_samples // max_threads} "
+            "(n_samples // max_threads), or fewer threads"
+        )
+    raise ValueError(
+        f"block_size={block_size} is too large for n_samples={n_samples} with "
+        f"max_threads={max_threads}: the binary's block_size is per thread, so "
+        f"one block needs max_threads * block_size = {max_threads * block_size} "
+        "samples, and the binary would process no block and return NaN weights "
+        f"(issue #292). {remedy}."
+    )
+
+
 class AMICANative:
     """Run the native AMICA binary on data and expose the result as an
     ``AmicaOutput``.
@@ -133,7 +174,12 @@ class AMICANative:
     version : str, default "latest"
         Release tag to resolve the binary from when not given explicitly.
     threads : int, optional
-        ``OMP_NUM_THREADS`` for the run (default: the binary's own default).
+        Threads the binary runs with, a positive integer (default: 10, the
+        bundled ``input.param``'s ``max_threads``). Written as
+        ``max_threads``, the setting the binary takes its thread count from,
+        and set as ``OMP_NUM_THREADS`` for the run. ``max_threads`` is also
+        accepted as a keyword; giving both with different values raises
+        ``ValueError``.
     timeout : float, optional
         Seconds before the subprocess is killed (default: no timeout).
     **params
@@ -154,11 +200,14 @@ class AMICANative:
     processes no block at all when ``max_threads * block_size`` exceeds the
     samples (an all-NaN fit, issue #292). Unless ``block_size`` is given, the
     engine therefore writes pamica's 8192-sample block, capped at the data's
-    length, divided by ``max_threads`` (10 unless given): 819 for a long
-    recording. A given ``block_size`` is written as is. Before issue #354 the defaults were the bundled
-    ``sample_data/input.param``'s (``lrate`` 0.05, Newton on from iteration
-    50, ``max_iter`` 2000, ``block_size`` 512); pass that file's settings as
-    keywords to run it (see ``docs/api/native-backend.md``).
+    length, divided by the thread count (10 unless ``threads`` or
+    ``max_threads`` is given): 819 for a long recording. A given
+    ``block_size`` is written as is, so the whole block then grows with the
+    thread count; one above ``n_samples // max_threads`` raises
+    ``ValueError`` before the binary runs. Before issue #354 the defaults were
+    the bundled ``sample_data/input.param``'s (``lrate`` 0.05, Newton on from
+    iteration 50, ``max_iter`` 2000, ``block_size`` 512); pass that file's
+    settings as keywords to run it (see ``docs/api/native-backend.md``).
     """
 
     def __init__(
@@ -174,10 +223,31 @@ class AMICANative:
         # relative binary path would pass the existence check but fail to launch.
         self.binary = Path(binary).resolve() if binary is not None else None
         self.version = version
-        self.threads = threads
+        self.threads = None if threads is None else _thread_count(threads)
         self.timeout = timeout
         self.params = params
+        self._check_max_threads(params)
         self.output_: Optional[AmicaOutput] = None
+
+    def _check_max_threads(self, params: dict[str, object]) -> None:
+        """Raise if ``params`` gives a ``max_threads`` other than ``threads``."""
+        if self.threads is None or "max_threads" not in params:
+            return
+        max_threads = params["max_threads"]
+        if (
+            isinstance(max_threads, str)
+            and max_threads.isascii()
+            and max_threads.isdecimal()
+        ):
+            # Decimal text is compared as its integer, so "04" matches 4.
+            max_threads = int(max_threads)
+        # Other values compare by their text, so a float or bool never matches.
+        if str(max_threads) != str(self.threads):
+            raise ValueError(
+                f"threads={self.threads} and max_threads={max_threads} conflict: "
+                "both set the binary's thread count. Pass one of them, or the "
+                "same value for both."
+            )
 
     def _resolve_binary(self) -> Path:
         if self.binary is not None:
@@ -191,13 +261,24 @@ class AMICANative:
     ) -> dict[str, object]:
         """The ``input.param`` settings :meth:`fit` writes for data of this
         shape: pamica's shared defaults, then the constructor's and ``fit``'s
-        keywords (friendly aliases mapped), then the data's dimensions."""
+        keywords (friendly aliases mapped), then the data's dimensions.
+        ``threads`` sets ``max_threads``. Raises ``ValueError`` for a
+        ``block_size`` that leaves the binary no block to process."""
+        self._check_max_threads(params)
         merged = _default_params()
+        if self.threads is not None:
+            # The binary calls omp_set_num_threads(max_threads)
+            # (amica15.f90:95-100), which overrides OMP_NUM_THREADS (#358).
+            merged["max_threads"] = self.threads
         given = set()
         for src in (self.params, params):
             for key, value in src.items():
                 merged[_ALIASES.get(key, key)] = value
                 given.add(_ALIASES.get(key, key))
+        # A positive integer, or the decimal text a file gives it. The integer is
+        # written back, so input.param never carries "04".
+        threads = _thread_count(merged["max_threads"], "max_threads", allow_text=True)
+        merged["max_threads"] = threads
         if "block_size" not in given:
             # pamica's block_size counts the samples of one block; the
             # binary's counts one thread's share of it, and it runs
@@ -205,10 +286,9 @@ class AMICANative:
             # than the data would leave it none and an all-NaN fit (issue
             # #292). The default is therefore pamica's block, at most the
             # data, split over the threads.
-            # int(str(...)): a value passed as a file's text ("10") reads the same.
-            threads = int(str(merged["max_threads"]))
             block = min(int(str(merged["block_size"])), n_samples)
             merged["block_size"] = max(1, block // threads)
+        _check_block_size(int(str(merged["block_size"])), threads, n_samples)
         merged["data_dim"] = n_channels
         merged["field_dim"] = n_samples
         if not merged.get("pcakeep"):

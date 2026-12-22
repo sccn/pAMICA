@@ -1,0 +1,504 @@
+{
+ "settings": {
+  "iters": 40,
+  "repeats": 3,
+  "frames": 30504,
+  "seed": 42,
+  "n_mix": 3,
+  "do_newton": false
+ },
+ "load_before": [
+  12.8701171875,
+  14.10302734375,
+  17.9765625
+ ],
+ "load_after": [
+  5.37060546875,
+  6.99462890625,
+  12.2861328125
+ ],
+ "wall_s": 507.1,
+ "platform": {
+  "machine": "arm64",
+  "system": "Darwin",
+  "nproc": 14,
+  "torch": "2.12.1",
+  "loadavg": [
+   5.4,
+   7.0,
+   12.3
+  ]
+ },
+ "provenance": {
+  "commit": "7b994299687c79b5249f0c154944de4daac881e5",
+  "package_tree": "46aa19c7e6794e2e2d9d0ca919d0a0de6c066b93",
+  "package_modified": false,
+  "host": "Darwin 27.3.0 arm64",
+  "torch": "2.12.1",
+  "numpy": "2.5.0",
+  "torch_threads": 10,
+  "mlx": "0.32.0"
+ },
+ "rows": [
+  {
+   "sweep": "channels",
+   "backend": "mlx-f32",
+   "channels": 8,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 6.56,
+   "final_ll": -4.206256866455078,
+   "load_1min": 12.1
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-mps-f32",
+   "channels": 8,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 30.06,
+   "final_ll": -4.206258773803711,
+   "load_1min": 11.5
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f32",
+   "channels": 8,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 15.86,
+   "final_ll": -4.206260681152344,
+   "load_1min": 11.5
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f64",
+   "channels": 8,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 17.67,
+   "final_ll": -4.206256870836766,
+   "load_1min": 11.5
+  },
+  {
+   "sweep": "channels",
+   "backend": "numpy-cpu-f64",
+   "channels": 8,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 45.68,
+   "final_ll": -4.206255884333557,
+   "load_1min": 10.9
+  },
+  {
+   "sweep": "channels",
+   "backend": "mlx-f32",
+   "channels": 16,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 12.73,
+   "final_ll": -3.808467149734497,
+   "load_1min": 10.2
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-mps-f32",
+   "channels": 16,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 15.42,
+   "final_ll": -3.8084604740142822,
+   "load_1min": 10.2
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f32",
+   "channels": 16,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 16.27,
+   "final_ll": -3.808460235595703,
+   "load_1min": 10.2
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f64",
+   "channels": 16,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 18.84,
+   "final_ll": -3.808466628178788,
+   "load_1min": 10.2
+  },
+  {
+   "sweep": "channels",
+   "backend": "numpy-cpu-f64",
+   "channels": 16,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 93.42,
+   "final_ll": -3.8084659830009806,
+   "load_1min": 9.7
+  },
+  {
+   "sweep": "channels",
+   "backend": "mlx-f32",
+   "channels": 24,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 13.46,
+   "final_ll": -3.6177499294281006,
+   "load_1min": 9.3
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-mps-f32",
+   "channels": 24,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 31.37,
+   "final_ll": -3.6177544593811035,
+   "load_1min": 8.9
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f32",
+   "channels": 24,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 22.07,
+   "final_ll": -3.6177525520324707,
+   "load_1min": 8.9
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f64",
+   "channels": 24,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 27.85,
+   "final_ll": -3.617753145816764,
+   "load_1min": 9.2
+  },
+  {
+   "sweep": "channels",
+   "backend": "numpy-cpu-f64",
+   "channels": 24,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 138.54,
+   "final_ll": -3.61775429270947,
+   "load_1min": 8.0
+  },
+  {
+   "sweep": "channels",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 15.85,
+   "final_ll": -3.4386374950408936,
+   "load_1min": 7.5
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 35.77,
+   "final_ll": -3.438643217086792,
+   "load_1min": 7.3
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 25.85,
+   "final_ll": -3.438638925552368,
+   "load_1min": 7.3
+  },
+  {
+   "sweep": "channels",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 33.61,
+   "final_ll": -3.438640214040404,
+   "load_1min": 7.7
+  },
+  {
+   "sweep": "channels",
+   "backend": "numpy-cpu-f64",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 185.63,
+   "final_ll": -3.438639102666612,
+   "load_1min": 6.7
+  },
+  {
+   "sweep": "blocks",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 1,
+   "ms_per_iter": 27.59,
+   "final_ll": -3.438640832901001,
+   "load_1min": 6.7
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 1,
+   "ms_per_iter": 136.49,
+   "final_ll": -3.438638925552368,
+   "load_1min": 5.4
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 1,
+   "ms_per_iter": 142.42,
+   "final_ll": -3.4386372566223145,
+   "load_1min": 5.6
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 1,
+   "ms_per_iter": 157.04,
+   "final_ll": -3.4386423669002975,
+   "load_1min": 5.5
+  },
+  {
+   "sweep": "blocks",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 2048,
+   "n_models": 1,
+   "ms_per_iter": 14.22,
+   "final_ll": -3.4386398792266846,
+   "load_1min": 5.5
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 2048,
+   "n_models": 1,
+   "ms_per_iter": 87.09,
+   "final_ll": -3.438641309738159,
+   "load_1min": 5.2
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 2048,
+   "n_models": 1,
+   "ms_per_iter": 49.96,
+   "final_ll": -3.4386391639709473,
+   "load_1min": 5.4
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 2048,
+   "n_models": 1,
+   "ms_per_iter": 56.79,
+   "final_ll": -3.4386431033405205,
+   "load_1min": 6.0
+  },
+  {
+   "sweep": "blocks",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 17.5,
+   "final_ll": -3.4386374950408936,
+   "load_1min": 6.0
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 20.48,
+   "final_ll": -3.438643217086792,
+   "load_1min": 5.8
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 22.08,
+   "final_ll": -3.438638925552368,
+   "load_1min": 5.8
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 1,
+   "ms_per_iter": 27.82,
+   "final_ll": -3.438640214040404,
+   "load_1min": 5.6
+  },
+  {
+   "sweep": "blocks",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 30504,
+   "n_models": 1,
+   "ms_per_iter": 11.95,
+   "final_ll": -3.4386396408081055,
+   "load_1min": 5.6
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 30504,
+   "n_models": 1,
+   "ms_per_iter": 22.13,
+   "final_ll": -3.4386391639709473,
+   "load_1min": 5.4
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 30504,
+   "n_models": 1,
+   "ms_per_iter": 16.07,
+   "final_ll": -3.438641309738159,
+   "load_1min": 6.0
+  },
+  {
+   "sweep": "blocks",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 30504,
+   "n_models": 1,
+   "ms_per_iter": 26.17,
+   "final_ll": -3.438640928768608,
+   "load_1min": 6.0
+  },
+  {
+   "sweep": "models",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 2,
+   "ms_per_iter": 45.92,
+   "final_ll": -3.3972370624542236,
+   "load_1min": 5.6
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 2,
+   "ms_per_iter": 309.43,
+   "final_ll": -3.3972408771514893,
+   "load_1min": 4.4
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 2,
+   "ms_per_iter": 281.76,
+   "final_ll": -3.3972392082214355,
+   "load_1min": 4.8
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 2,
+   "ms_per_iter": 315.28,
+   "final_ll": -3.3972426983434834,
+   "load_1min": 5.6
+  },
+  {
+   "sweep": "models",
+   "backend": "numpy-cpu-f64",
+   "channels": 32,
+   "block_size": 512,
+   "n_models": 2,
+   "ms_per_iter": 677.48,
+   "final_ll": -3.39724629305829,
+   "load_1min": 5.5
+  },
+  {
+   "sweep": "models",
+   "backend": "mlx-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 2,
+   "ms_per_iter": 20.7,
+   "final_ll": -3.397230386734009,
+   "load_1min": 5.5
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-mps-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 2,
+   "ms_per_iter": 39.39,
+   "final_ll": -3.397242784500122,
+   "load_1min": 5.3
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-cpu-f32",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 2,
+   "ms_per_iter": 43.6,
+   "final_ll": -3.3972370624542236,
+   "load_1min": 5.0
+  },
+  {
+   "sweep": "models",
+   "backend": "torch-cpu-f64",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 2,
+   "ms_per_iter": 56.01,
+   "final_ll": -3.3972440459649134,
+   "load_1min": 5.7
+  },
+  {
+   "sweep": "models",
+   "backend": "numpy-cpu-f64",
+   "channels": 32,
+   "block_size": 8192,
+   "n_models": 2,
+   "ms_per_iter": 443.11,
+   "final_ll": -3.397249189200576,
+   "load_1min": 5.4
+  }
+ ]
+}

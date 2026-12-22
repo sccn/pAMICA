@@ -10,23 +10,10 @@ of hiding behind scale-blind endpoint metrics (issue #333, epic #324 Phase 7).
 Not a test module (no ``test_`` prefix, so pytest does not collect it). Callers
 gate on ``AMICA_RUN_FORTRAN=1`` like the other binary-driven tests.
 
-Reference facts this relies on (``amica15.f90``):
-
-* Layout: the reference mixing matrix ``A(nw, num_comps)`` holds source ``i`` of
-  model ``h`` in column ``comp_list(i, h)``. pamica stores one component per
-  row (issue #334, ADR 0007), so the reference ``A`` is pamica's stored ``A``
-  transposed, merged ``comp_list`` or not.
-* Every ``load_*`` file is a raw little-endian float64 array in column-major
-  order under ``indir``. A loaded ``A`` is used as is (no normalization,
-  :793-800), unlike a drawn one (:818-819).
-* ``load_sphere`` is not used: its load path dereferences an unallocated
-  temporary and crashes (``.context/issue-24/findings.md``). The binary computes
-  its own sphere, the same symmetric zero-phase component analysis (ZCA) sphere
-  pamica builds from the same data, so ``S`` is returned for the caller to check.
-* ``load_comp_list`` reads the file named ``c``, not ``comp_list`` (:831, a
-  reference bug), so a comp_list seed and a ``c`` seed cannot be combined. With
-  ``comp_list`` given, :func:`run_seeded_reference` writes it to ``c`` and leaves
-  the bias at the binary's own zero initialization, which requires a zero ``c``.
+The state and its ``load_*`` files are :mod:`pamica.native.seed_state`, which the
+validation harness's shared-start comparison also uses (issue #359); its docstring
+has the reference facts both rely on. The binary cannot load a sphere and computes
+its own, so ``S`` is returned for the caller to check.
 """
 
 from __future__ import annotations
@@ -43,6 +30,12 @@ import numpy as np
 
 from pamica.native import resolver
 from pamica.native.engine import _render_param
+from pamica.native.seed_state import (  # noqa: F401 (the oracle tests import them here)
+    SeedState,
+    reference_mixing,
+    seed_from_torch,
+    write_seed_files,
+)
 
 # The release whose native binary the seeded oracles run (resolver cache, else a
 # verified download); PAMICA_NATIVE_BINARY overrides it with a local build.
@@ -89,29 +82,6 @@ _STDERR_FAILURE = re.compile(r"Fortran runtime error", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
-class SeedState:
-    """A model state in the reference's layout, ready for the ``load_*`` files.
-
-    ``A`` is ``(nw, num_comps)`` with source ``i`` of model ``h`` in column
-    ``comp_list[i, h]``; ``mu``/``sbeta``/``rho``/``alpha`` are
-    ``(num_mix, num_comps)``, ``gm`` is ``(num_models,)``, ``c`` is
-    ``(nw, num_models)`` and ``mean`` is ``(nx,)``. ``comp_list`` is 0-based
-    ``(nw, num_models)``; ``None`` means the reference's default
-    ``comp_list(i, h) = (h-1)*nw + i``.
-    """
-
-    A: np.ndarray
-    mean: np.ndarray
-    mu: np.ndarray
-    sbeta: np.ndarray
-    rho: np.ndarray
-    alpha: np.ndarray
-    gm: np.ndarray
-    c: np.ndarray
-    comp_list: Optional[np.ndarray] = None
-
-
-@dataclass(frozen=True)
 class ReferenceOutput:
     """The binary's raw output arrays, in the reference layout (see
     :class:`SeedState`), plus the per-iteration ``LL`` and its sphere ``S``."""
@@ -127,34 +97,6 @@ class ReferenceOutput:
     LL: np.ndarray
     S: np.ndarray
     stdout: str
-
-
-def reference_mixing(A_stored: np.ndarray) -> np.ndarray:
-    """pamica's stored component-row ``A`` in the reference layout
-    ``(nw, num_comps)``: its transpose (issue #334), for any ``comp_list``."""
-    return np.ascontiguousarray(np.asarray(A_stored).T)
-
-
-def seed_from_torch(model) -> SeedState:
-    """The reference-layout state of an initialized (or fitted) ``AMICATorchNG``.
-
-    ``comp_list`` is left at the reference's default; pass a merged one with
-    ``dataclasses.replace`` (the ``load_comp_list`` path, which needs ``c == 0``).
-    """
-    return SeedState(
-        A=reference_mixing(model.A.cpu().numpy()),
-        mean=model.mean.cpu().numpy().reshape(-1),
-        mu=model.mu.cpu().numpy(),
-        sbeta=model.beta.cpu().numpy(),
-        rho=model.rho.cpu().numpy(),
-        alpha=model.alpha.cpu().numpy(),
-        gm=model.gm.cpu().numpy(),
-        c=model.c.cpu().numpy(),
-    )
-
-
-def _write_f64(path: Path, arr: np.ndarray) -> None:
-    np.asarray(arr, dtype="<f8").flatten(order="F").tofile(path)
 
 
 def _read_f64(path: Path, shape: tuple[int, ...]) -> np.ndarray:
@@ -210,10 +152,6 @@ def run_seeded_reference(
     nw, num_comps = state.A.shape
     num_mix = state.mu.shape[0]
     num_models = state.gm.shape[0]
-    nx = state.mean.shape[0]
-    if nx != nw:
-        raise ValueError("seeded reference runs are full rank (nx == nw) only")
-
     workdir.mkdir(parents=True, exist_ok=True)
     indir = workdir / "init"
     out = workdir / "out"
@@ -223,27 +161,7 @@ def run_seeded_reference(
         if stale.exists():
             shutil.rmtree(stale)
     indir.mkdir()
-    _write_f64(indir / "A", state.A)
-    _write_f64(indir / "mean", state.mean)
-    _write_f64(indir / "mu", state.mu)
-    _write_f64(indir / "sbeta", state.sbeta)
-    _write_f64(indir / "rho", state.rho)
-    _write_f64(indir / "alpha", state.alpha)
-    _write_f64(indir / "gm", state.gm)
-    if state.comp_list is None:
-        _write_f64(indir / "c", state.c)
-        load = {"load_c": 1, "load_comp_list": 0}
-    else:
-        if np.any(state.c != 0.0):
-            raise ValueError(
-                "load_comp_list reads the file 'c' (amica15.f90:831), so a "
-                "comp_list seed needs c == 0 (the binary's own initialization)"
-            )
-        # Integer comp_list, 1-based, in a record of 2*nbyte*nw*num_models bytes.
-        rec = np.zeros(2 * nw * num_models, dtype="<i4")
-        rec[: nw * num_models] = (state.comp_list + 1).flatten(order="F")
-        rec.tofile(indir / "c")
-        load = {"load_c": 0, "load_comp_list": 1}
+    load = write_seed_files(state, indir)
 
     _link_data(workdir, data_file)
     param = {
@@ -252,7 +170,7 @@ def run_seeded_reference(
         "outdir": "./out/",
         **REFERENCE_RUN_PARAMS,
         "indir": "./init",
-        "data_dim": nx,
+        "data_dim": nw,
         "field_dim": n_samples,
         "pcakeep": nw,
         "num_models": num_models,
@@ -261,14 +179,6 @@ def run_seeded_reference(
         "max_threads": threads,
         "write_LLt": 0,
         "writestep": max_iter + 1,
-        "load_mean": 1,
-        "load_sphere": 0,
-        "load_A": 1,
-        "load_mu": 1,
-        "load_beta": 1,
-        "load_rho": 1,
-        "load_alpha": 1,
-        "load_gm": 1,
         **load,
         **params,
     }

@@ -198,6 +198,7 @@ def _run_numpy(data, iters, repeats, n_models=1, share=False, threads=None):
             # INSIDE fit() -- unmatched settings + timing pollution vs torch/mlx.
             block_size=BLOCK_SIZE,
             do_opt_block=False,
+            seed=SEED,
             use_tqdm=False,
             verbose=False,
             **share_kw,
@@ -259,8 +260,10 @@ def _write_fortran_param(
     """Render input.param for one benchmark fit: start from the committed
     template and override only the benchmark knobs so the algorithm config
     matches the other backends (n_mix=3, pdftype=0, do_newton off, fixed
-    block_size). use_min_dll/use_grad_norm are forced OFF so amica runs the full
-    ``iters`` budget (matched, fixed-length runs like torch/mlx)."""
+    block_size). ``seed`` replaces amica's clock-based seed, so its LL is
+    reproducible; its generator differs from NumPy's, so its start still differs
+    from the other backends'. use_min_dll/use_grad_norm are forced OFF so amica
+    runs the full ``iters`` budget (matched, fixed-length runs like torch/mlx)."""
     overrides = {
         "files": "files ./bench.fdt",
         "outdir": "outdir ./bench_out/",
@@ -284,6 +287,7 @@ def _write_fortran_param(
         "write_LLt": "write_LLt 0",
         "do_history": "do_history 0",
         "share_comps": "share_comps 0",
+        "seed": f"seed {SEED}",
     }
     seen: set[str] = set()
     lines: list[str] = []

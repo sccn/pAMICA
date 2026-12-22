@@ -6,6 +6,237 @@ at release time that heading becomes the version and its date.
 Each release's section is also its note on the
 [GitHub releases page](https://github.com/sccn/pAMICA/releases).
 
+## 0.5.0 - 2026-12-22
+
+!!! warning "Default results change for float32 fits and do_sphere=False"
+    Two changes alter results without any change to your code.
+    A float32 fit, on MLX or with `dtype=torch.float32`, no longer stops early on float32 rounding error (issue #362, pull request #394).
+    A long fit can therefore run more iterations and end at a different log-likelihood; `float32_ll_tol=0` restores the earlier stopping rule.
+    A fit with `do_sphere=False` now divides each channel by its standard deviation on the PyTorch, NumPy and MLX backends (issue #328, pull request #393).
+    Refit such a model before comparing it with earlier results.
+    The float32 change leaves float64 fits bit-identical, and the `do_sphere` change leaves sphered fits, the default, unchanged.
+    The details are under [float32 fits](#float32-fits) and [Fitting follows the reference](#fitting-follows-the-reference).
+
+### Fitting follows the reference
+
+**Behavior change: `do_sphere=False` now divides each channel by its standard deviation, on the PyTorch, NumPy and MLX backends.**
+This is what the Fortran reference's source does when sphering is off (amica15.f90:516-526);
+pamica fitted the unscaled data (issue #328).
+The reported log-likelihood now also includes the reference's term for the scaling, `sum(0.5*log(S(i,i)))`, which is half of the log-determinant,
+and `do_mean=False` scales by the root mean square, since the reference does not center the data again.
+A flat channel is scaled by zero, with a warning that names it; drop such channels before fitting, because the likelihood can collapse with them, as it does in the reference.
+`pamica.numpy_impl.data.preprocess_data` follows the same rule.
+Fits with sphering on, the default, are unchanged.
+Refit any `do_sphere=False` model you want to compare with new ones; saved models still load and transform as they were fitted.
+The reference binary itself stops working with `do_sphere 0` because of a missing allocation after this step,
+so the backends are checked against its source and against each other;
+the [differences guide](guides/amica-differences.md#do_spherefalse-divides-each-channel-by-its-standard-deviation-issue-328) has the details.
+
+### float32 fits
+
+**Behavior change: long float32 fits, on MLX or with `dtype=torch.float32`, no longer stop early on rounding error.**
+Late in a fit, the log-likelihood gains per iteration are smaller than float32 can resolve.
+Every downward rounding step used to halve the learning rate, and six steps without a gain met the `min_dll` stop (issue #362).
+A float32 fit now counts a decrease only when it exceeds `float32_ll_tol` (new, 9.5e-7 by default) times `max(1, |LL|)`, where LL is the log-likelihood,
+and it measures a `min_dll` below that tolerance over more than one iteration.
+On the bundled 32-channel sample (Newton on, up to 2000 iterations, seeds 42 and 7), PyTorch float32 and MLX fits used to stop at iterations 960 to 1090.
+They now run all 2000, end within 3.0e-6 of the float64 log-likelihood (5.9e-5 to 3.6e-4 below it before),
+and match every float64 component at a correlation of 0.9999 or higher.
+A long float32 fit can therefore take more iterations; pass a larger `min_dll`, such as `1e-7`, to stop it sooner.
+`float32_ll_tol=0` restores the earlier behavior.
+float64 fits, the default on the PyTorch and NumPy backends, are bit-identical to before.
+The [differences guide](guides/amica-differences.md#float32-fits-ignore-decreases-within-rounding-error-issue-362) has the details.
+
+### Convergence diagnostics
+
+**Every fit now records the gradient norm of each component at each iteration, on the PyTorch, NumPy and MLX backends (issue #314).**
+The values show which components are still moving when a fit stops; the reference writes them only with its `write_nd` option.
+`AMICA` exposes them as `component_nd_history_`, an array of shape `(n_iters, n_comps)` holding squared norms,
+beside `nd_history_`, the overall norm that the `min_nd` stop reads.
+The backend classes call them `component_nd_history` and `nd_history`; `AMICA_NumPy.nd` is unchanged.
+Both are saved with the model.
+They are `None` on `AMICA` before a fit, after a degenerate fit, and for a model saved by an earlier version.
+Fits themselves are bit-identical to before, and existing code needs no change.
+The reference's `out.txt` run log has no file counterpart on the PyTorch and MLX backends;
+the [differences guide](guides/amica-differences.md#the-run-log-is-kept-in-memory-issue-314) lists what replaces it.
+
+### Long fits: warm start and checkpoints
+
+**A fit can now start from an earlier one, and a long fit can save its progress, on the PyTorch, NumPy and MLX backends (issue #312).**
+Default fits are bit-identical to before, and existing code needs no change.
+
+- **Warm start:** `fit(init_state=...)` starts from the parameters of an earlier fit.
+  Pass a `state_dict()` from any array backend, or the path of a checkpoint or saved model.
+  A state whose channel, model or mixture counts do not match raises `ValueError`.
+  The iteration count, learning rates and schedules start over, so set `newt_start=1` to keep Newton on in a resumed fit.
+- **Checkpoints:** `fit(checkpoint_dir=..., writestep=N)` on `AMICA`, `AMICATorchNG` and `AMICAMLXNG` saves the state every `N` iterations.
+  Resume with `init_state`, or open the file with `AMICA.load`.
+  Use a new directory for each fit; one that already holds checkpoints is refused.
+  `AMICA_NumPy` keeps its own `writestep` output in `outdir`.
+- **NumPy state:** `AMICA_NumPy.state_dict()` is new and returns a state that `init_state` accepts.
+
+**`fix_init=True` starts a fit from fixed parameters, so the result does not depend on the seed (issue #312).**
+It is a new constructor option on every array backend and works through `AMICA.fit` and parameter files, where `fix_init` used to be dropped with a warning.
+The Fortran binary's own `fix_init` reads an array before assigning it and can end in not a number (NaN);
+pamica uses the values its source assigns.
+With several models, a fixed start leaves them all identical, and pamica logs a warning.
+
+The [differences guide](guides/amica-differences.md#fixed-start-warm-start-and-checkpoints-issue-312) has the details,
+and lists two groups of reference options that pamica deliberately leaves out:
+the `update_*` switches that hold a parameter family fixed,
+and, on PyTorch and MLX, the redraw after an early non-finite likelihood.
+
+### Native binary
+
+**`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**
+It used to set only `OMP_NUM_THREADS`, which the binary overrides with `max_threads` from its `input.param`,
+so every run that did not also pass `max_threads` used 10 threads (issue #358).
+`threads` is now written as `max_threads` too, and the default per-thread `block_size` is split over that count.
+Passing `threads` and `max_threads` with different values raises a `ValueError`, and so does a `threads` or `max_threads` that is not a positive integer, such as `0` or `-1`; decimal text such as `"4"` counts as an integer for `max_threads` only.
+The binary's block is `max_threads * block_size` samples,
+so a run that passes both `threads` and `block_size`, without `max_threads`, now uses a different block and follows a slightly different trajectory;
+pass `max_threads=10` in place of `threads` to keep the earlier behavior.
+
+**`AMICANative` rejects a `block_size` that leaves the Fortran binary no data to process.**
+The binary's `block_size` is per thread, and above `n_samples // max_threads` the binary runs no block and writes NaN weights (issue #292).
+`fit` now raises a `ValueError` naming the largest valid value before it starts the binary;
+it used to report a degenerate fit after the run.
+Lower `block_size` or the thread count if you see it.
+`python -m pamica.validate` (or `validate_implementations.py` in a source checkout) lowers the reference run's `block_size` to that limit with a warning,
+and it treats a reference run that ends with a log-likelihood of 0, a non-finite one or none as failed.
+The [validation guide](guides/validation.md#running-it-per-backend) explains how the binary's `block_size` relates to pamica's.
+
+**The Linux native binaries now run on Red Hat Enterprise Linux 8 and its rebuilds.**
+The 0.4.0 `amica15-linux-x64` and `amica15-linux-arm64` assets were built on the continuous integration (CI) runner's recent distribution and need version 2.38 of the GNU C Library (glibc),
+so `AMICANative` cannot start them on a host with glibc 2.28, as on many compute clusters (issue #370).
+The [native backend page](api/native-backend.md) lists the supported platforms.
+
+The release job now builds both Linux binaries in a Rocky Linux 8 container.
+It fails when a binary needs a newer glibc than 2.28, or a shared library other than glibc's own.
+The binaries link the Fortran and OpenMP runtimes statically, so they no longer depend on the host's `libgomp.so.1`.
+They also link OpenBLAS statically where they linked the reference Basic Linear Algebra Subprograms (BLAS) and Linear Algebra PACKage (LAPACK),
+which makes the stripped `amica15-linux-x64` asset about 25 MB where the 0.4.0 asset was 1 MB.
+On the bundled sample electroencephalography (EEG) data (seed 42, `max_threads 1`, Newton on, 100 iterations), repeated runs of one binary agree bit for bit.
+The final log-likelihood is -3.4112684 for the previous x86-64 build, -3.4112714 for the new x86-64 build and -3.4112694 for the new arm64 build.
+
+The 0.4.0 assets stay as published, so this fix reaches users with this release.
+With network access, `AMICANative` then downloads the new binary by itself, as the next entry describes.
+**If you ran `AMICANative` with 0.4.0 on a host with glibc 2.28 and work offline, replace the cached binary after upgrading:**
+run `python -m pamica.native` once while connected, since an offline run uses the newest binary in the cache.
+
+**`AMICANative` now picks up a new release's reference binary instead of reusing the first one it downloaded.**
+The default `version="latest"` was cached under `latest/` and served from there indefinitely,
+so a host could keep running an old reference binary without any sign of it (issue #331).
+The resolver now looks up the newest release on each run and caches its binary under the release tag, for example `~/.cache/pamica/bin/v0.4.0/`.
+If the lookup (5-second timeout) or the download (30 seconds without data) fails, or the cache directory cannot be written, it uses the newest cached release and logs a warning with its tag and path.
+A pinned `version`, such as `"v0.3.3"`, still needs no network once cached, and `download=False` never uses the network.
+The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pamica.native.resolver` logger, so a parity report can name its reference.
+To keep a comparison on one binary across releases, pin `version`.
+A `latest/` directory left by an earlier version is used only when no tagged binary is cached and either that fallback or `download=False` applies, and can be deleted.
+
+### Best-of-N restarts
+
+**A restart whose outlier rejection leaves no samples no longer aborts the whole `n_restarts` search.**
+Which samples a rejection pass drops depends on the restart's trajectory, so another seed can survive the same settings,
+yet the `ValueError` from one restart discarded the restarts that had already finished (issue #319).
+On all three array backends, that restart is now recorded in `restart_stop_reasons_` as `"rejection_exhausted"` with a NaN log-likelihood,
+a warning gives its seed and the cause, and the search continues with the next seed.
+If every restart fails, `fit` returns a degenerate model that refuses to transform or save, as it does for other degenerate fits.
+A single fit (`n_restarts=1`) still raises.
+The error is now `pamica.restarts.RejectionExhaustedError`, a subclass of `ValueError`, so existing handlers keep working,
+and the instance is left marked degenerate where it used to report a healthy stop.
+Other `ValueError`s, such as a wrong data shape, still end the search.
+
+### Validation harness and sample data
+
+**An installed pamica can now run the validation harness, with `python -m pamica.validate`, on a sample EEG recording that ships with the package (issue #363).**
+Both were in the source repository only.
+The wheel now carries the EEGLAB sample recording (32 channels, 30504 samples) and its parameter files,
+which makes it about 3.9 MB; `importlib.resources.files("pamica.sample_data")` locates them.
+The 13.7 MB `amica15mac` binary stays in the repository,
+so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the release binary it downloads) or the binary named by `--fortran-binary`,
+and it skips the comparison with a warning when it finds neither.
+In a source checkout, `validate_implementations.py` still works with the same options and imports.
+
+**The validation harness now also compares pamica with the Fortran reference from a shared starting point (issue #359).**
+pamica and the reference draw their starts from different random generators,
+so the log-likelihood difference the harness reported included the spread between starting points.
+The harness now runs the reference a second time from pamica's initial state,
+and each report ends with a section that shows both comparisons.
+For PyTorch on the bundled sample (100 iterations, seed 42, v0.3.3 native binary),
+the LL difference is 2.7e-4 from independent starts and 1.6e-6 from the shared one, where the mean matched component correlation is 0.99999993.
+A 100-iteration report also quotes the standard deviation of the reference's own final LL over eight seeds, 2.6e-4.
+The extra reference run takes about 10 seconds; pass `--no-shared-start` to skip it.
+Existing options and exit codes are unchanged.
+The [validation guide](guides/validation.md#shared-start-comparison) has the details.
+
+**The benchmark scripts seed every run.**
+`benchmarks/reproduce_table1.py` left the Fortran reference's starts to the clock,
+and `benchmarks/benchmark_dimsweep.py` did the same for NumPy and the native binary, so reruns gave different numbers (issue #360).
+Every run now has a fixed seed,
+and both sides of the multi-model ensemble use `invsigmin` 1e-8, where the reference had 0.0.
+The published parity table was measured before this change, so a rerun gives slightly different values.
+
+**The validation guide now measures precision and implementation separately, and float32 reaches the float64 solution from the same start.**
+The earlier comparison set a float32 fit that had stopped at iteration 1735 against float64 fits of 2000 iterations, so its lower correlation mixed precision with run length (issue #209).
+On the bundled sample, with Newton off, 8 to 32 channels, 2000 matched iterations and three seeds,
+PyTorch float32 and MLX end within 1.2e-5 of the float64 log-likelihood, and every component matches at a correlation of 0.997 or higher.
+The Fortran reference and PyTorch, both in float64 and from a shared start, end within 1.5e-5 of each other, with a lowest component correlation of 0.99998.
+With Newton on, at 32 channels, the largest float32 gap is 1.5e-5 and the lowest component correlation 0.9949.
+The [new section](guides/validation.md#precision-and-implementation-measured-separately) gives the stop iteration and reason of every fit.
+
+**The Apple Silicon timings are re-measured at the default `block_size=8192`, where MLX is 1.5 to 2.9 times faster than PyTorch float32 on the CPU.**
+MLX remains the fastest backend at every block size (issue #361).
+PyTorch on the Apple GPU, through Metal Performance Shaders (MPS), runs at two speeds and is slower than the CPU most of the time at the default block size.
+Its earlier figure of 431 ms per iteration at `block_size=512` did not reproduce (136 to 308 ms now).
+Tables that need an RTX 4090 or the external 70-channel recording keep their earlier figures, each with its commit or date, and host.
+The guide also reports the bundled Table 1 runs with the reference seeded (issue #360); they lead to the same conclusions as the clock-seeded ones.
+
+### EEGPrep plugin
+
+**EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
+The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary with Adaptive Mixture Independent Component Analysis (AMICA) on the PyTorch or MLX backend,
+and returns a copy with the Independent Component Analysis (ICA) fields filled, components in EEGLAB's variance order,
+and the fit record with every model's parameters in `EEG["etc"]["amica"]`.
+`icaact` is left empty for EEGPrep's `eeg_checkset`, which computes it and scales the components.
+In EEGPrep it is **Tools > Decompose data by AMICA (pAMICA)**; in a script, import it from `pamica.eegprep_plugin`.
+pamica does not depend on EEGPrep, and existing code needs no change.
+The [EEGLAB guide](guides/eeglab.md#running-pamica-from-eegprep) lists the fields.
+
+### Performance
+
+**Outlier rejection on the PyTorch backend no longer scores the data a second time.**
+With `do_reject=True`, each rejection pass ran an extra forward pass over the retained samples
+to compute the log-likelihoods it thresholds.
+It now reads the values that iteration's expectation step stored, as the NumPy and MLX backends already do (issue #298).
+On the bundled sample EEG data, with one and two models, the rejected samples, the log-likelihood trajectory
+and the fitted parameters are bit-identical to before (up to 20 iterations with five rejection passes;
+float64 on the CPU, float32 on the CPU and an Apple GPU).
+
+### Persistence and exports
+
+**Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**
+With `n_restarts > 1` and no explicit `restart_seeds`, a save stored the winning restart's seed as the configured `seed`,
+so `fit` on the reloaded backend model searched `winner, winner + 1, ...` where the original search was `seed, seed + 1, ...` (issue #307).
+`state_dict()` now stores the constructor's seed as `config["seed"]` and the winning restart's as `extra["winner_seed"]`.
+A loaded model still reports the winning seed as its `seed` attribute, as it does after `fit`.
+Fitted parameters and `transform` output of saved models were never affected.
+A file saved by an earlier version still loads, with the shifted range;
+to repeat its original search, construct a new model with `restart_seeds` set to the loaded model's `restart_seeds_`.
+
+### NumPy backend
+
+**`AMICA_NumPy` now has `variance_order()`, the EEGLAB back-projected-variance component order that the PyTorch and MLX backends already had (issue #317).**
+It takes the same `model_idx` and `return_svar` arguments, and it refuses an unfitted or degenerate model the way the other backends do.
+On the bundled sample EEG (4096 samples, 10 iterations, one and two models), it returns the same order and the same variances, to round-off, as `AMICATorchNG` from the same fitted parameters, and the same order as `AMICAMLXNG` where MLX runs on an Apple GPU.
+Existing code needs no change.
+
+### Documentation
+
+**The Berkeley Software Distribution (BSD) 2-Clause notice for the AMICA reference code is now reproduced where its sources and release binaries are documented.**
+The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
+`THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
+
 ## 0.4.0 - 2026-09-24
 
 MLX becomes a first-class backend, reachable through every wrapper feature (epic #324, completing the raw backend of epic #278),

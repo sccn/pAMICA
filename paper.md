@@ -29,7 +29,7 @@ bibliography: paper.bib
 
 # Summary
 
-Independent Component Analysis (ICA) separates electroencephalographic and magnetoencephalographic (EEG/MEG) recordings into maximally independent sources that isolate brain, muscle, and artifact activities for downstream analysis [@makeig1995independent; @vigario1997independent; @iversen2019megeeg].
+Independent Component Analysis (ICA) separates electro`\-`{=latex}encephalographic and magneto`\-`{=latex}encephalographic (EEG/MEG) recordings into maximally independent sources that isolate brain, muscle, and artifact activities for downstream analysis [@makeig1995independent; @vigario1997independent; @iversen2019megeeg].
 Adaptive Mixture ICA (AMICA) [@palmer2006super; @palmer2007modeling; @palmer2012amica] models each source with a flexible, self-adjusting probability density and lets several ICA models coexist,
 one per segment of a recording.
 Among the algorithms benchmarked by @delorme2012independent it returned the least dependent and most dipolar decompositions,
@@ -65,7 +65,7 @@ but parity with the reference has not yet been measured on MEG.
 `pamica` is designed to work alongside the reference Fortran AMICA used with EEGLAB [@delorme2004eeglab]:
 it keeps the same output format, adds a Python API with GPU support,
 and can run the reference Fortran itself through a bundled dependency-free native build.
-Three other Python AMICA reimplementations have appeared as of August 2026 [@huberty2025amicapython; @esmaeili2025amica; @herforth2026pyamica], oriented toward MNE-Python;
+Three other Python AMICA reimplementations have appeared as of August 2026 [@huberty2025amicapython; @esmaeili2025jamica; @herforth2026pyamica], oriented toward MNE-Python;
 `pamica` adds a scikit-learn-style array API, output in EEGLAB's exact on-disk layout, an MLX backend, and an optional MNE-Python wrapper.
 Its validation includes score functions checked against the literal Fortran expressions to floating-point resolution,
 and a distributional comparison for the non-identifiable multi-model case.
@@ -153,7 +153,7 @@ since this Center develops AMICA and maintains the reference Fortran and EEGLAB.
 Three researchers outside the author group have filed issues, two of them mid-analysis on their own data:
 a 236-channel, 8.3-million-sample EEG decomposition (issue 207) and Maxwell-filtered 306-channel MEG (issue 221);
 the third is adopting AMICA for a multiverse analysis in MNE-Python (issue 206).
-Integration into this Center's Python preprocessing and into NEMAR, the public archive we operate (800 datasets, ~40,000 participants, 55 TB), is in progress.
+Integration into this Center's Python preprocessing and into NEMAR, the public archive we operate (1,394 datasets, ~67,000 participants, 80.5 TB; as of December 2026), is in progress.
 
 # AI usage disclosure
 

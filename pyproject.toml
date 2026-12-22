@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pamica"
-version = "0.4.0"
+version = "0.5.0.dev1"
 description = "pAMICA: Python implementation of the Adaptive Mixture ICA algorithm"
 readme = "README.md"
 authors = [
@@ -60,13 +60,32 @@ Repository = "https://github.com/sccn/pAMICA"
 Documentation = "https://eeglab.org/pAMICA/"
 Changelog = "https://eeglab.org/pAMICA/changelog/"
 
+# EEGPrep's plugin manager reads this manifest without importing pamica
+# (issue #385); EEGPrep itself is not a dependency.
+[project.entry-points."eeglab.plugins"]
+pamica = "pamica:eeglab_plugin.json"
+
 [tool.setuptools]
 # List subpackages explicitly so the wheel is deterministic across platforms
 # (a bare ["pamica"] dropped torch_impl/ on some setuptools versions).
-packages = ["pamica", "pamica.numpy_impl", "pamica.torch_impl", "pamica.mlx_impl", "pamica.metrics", "pamica.native", "pamica.mne_compat"]
+packages = ["pamica", "pamica.numpy_impl", "pamica.torch_impl", "pamica.mlx_impl", "pamica.metrics", "pamica.native", "pamica.mne_compat", "pamica.sample_data"]
 # numpy_impl/params.json is the NumPy backend's default parameter file, loaded at
 # runtime via importlib/__file__, so it must ship in the wheel.
-package-data = {"pamica.numpy_impl" = ["params.json"]}
+#
+# sample_data ships the EEG recording and parameter files that `python -m
+# pamica.validate` reads (issue #363). They are named one by one so that the
+# 13.7 MB amica15mac binary and the recorded outputs (amicaout/, pyresults/)
+# stay out of the wheel.
+[tool.setuptools.package-data]
+"pamica" = ["eeglab_plugin.json", "help/*.md"]
+"pamica.numpy_impl" = ["params.json"]
+"pamica.sample_data" = [
+    "eeglab_data.fdt",
+    "eeglab_data.set",
+    "input.param",
+    "sample_params.json",
+    "ATTRIBUTION.md",
+]
 
 [dependency-groups]
 dev = [

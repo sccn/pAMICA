@@ -71,6 +71,34 @@ RECORD_ATTRS = ("restart_seeds_", "restart_lls_", "restart_stop_reasons_")
 # error behavior.
 ERROR_STOP_REASON = "restart_error"
 
+# ``stop_reason`` for a fit whose outlier rejection left no samples (issue #319).
+# Which samples a pass drops depends on the trajectory, so another seed can
+# survive the same ``rejsig``/``maxrej``: inside a best-of-N search this is a
+# degenerate restart, recorded and skipped like ``ERROR_STOP_REASON``. It has its
+# own name because the remedy can differ (the rejection settings, or the
+# instability behind non-finite per-sample likelihoods; the logged message says
+# which). Degenerate on every backend. A single fit still raises, and is left
+# marked with this reason so its half-updated state cannot be used or saved.
+REJECTION_EXHAUSTED_STOP_REASON = "rejection_exhausted"
+
+
+class RejectionExhaustedError(ValueError):
+    """Outlier rejection would drop every remaining sample (issue #319).
+
+    Raised by every backend's ``_reject_outliers``. The restart loops catch this
+    type by name, never ``ValueError`` at large: a plain ``ValueError`` is a
+    caller mistake (a bad shape or argument) that every seed would repeat, so it
+    has to propagate. It subclasses ``ValueError`` because that is what a single
+    fit has always raised here.
+    """
+
+
+def failure_stop_reason(exc: BaseException) -> str:
+    """The ``stop_reason`` a restart that raised ``exc`` is recorded under."""
+    if isinstance(exc, RejectionExhaustedError):
+        return REJECTION_EXHAUSTED_STOP_REASON
+    return ERROR_STOP_REASON
+
 
 def resolve_seeds(
     n_restarts: int,
@@ -246,7 +274,7 @@ def error_message(
     """
     return (
         f"Restart {index + 1}/{n_restarts} (seed={seed}) raised "
-        f"{type(exc).__name__}: {exc}; recorded as {ERROR_STOP_REASON!r} "
+        f"{type(exc).__name__}: {exc}; recorded as {failure_stop_reason(exc)!r} "
         f"(degenerate, excluded from selection) and continuing with the next "
         f"seed. A single-restart fit would have raised this instead."
     )

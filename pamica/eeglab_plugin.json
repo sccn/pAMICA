@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "name": "pamica",
+  "display_name": "pAMICA",
+  "description": "Adaptive Mixture Independent Component Analysis (AMICA) on PyTorch or Apple MLX.",
+  "functions": [
+    {
+      "name": "pop_runamica",
+      "target": "pamica.eegprep_plugin:pop_runamica",
+      "menu": ["Tools"],
+      "label": "Decompose data by AMICA (pAMICA)",
+      "kind": "process"
+    }
+  ]
+}

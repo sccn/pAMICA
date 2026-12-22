@@ -98,7 +98,8 @@ import logging
 import math
 import time
 import zipfile
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import IO, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 # mlx ships as a compiled extension with no type stubs, so ty cannot resolve
 # it statically even when installed; scope the suppression to this one import.
@@ -109,8 +110,20 @@ from scipy.special import digamma, gamma, gammaln
 from .. import blocktune
 from .. import restarts
 from .. import schedule
+from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
-from ..initialization import initial_mixing
+from ..initialization import (
+    checkpoint_state,
+    initial_beta,
+    initial_mixing,
+    initial_mu,
+    load_init_state,
+    prepare_checkpoint_dir,
+    restart_checkpoint_dir,
+    validate_fix_init,
+    warm_start_params,
+    write_checkpoint,
+)
 from ..metrics import mir as mir_metric
 from ..metrics import model_probability_from_loglik, pairwise_mi
 from ..numpy_impl.utils import identify_shared_components
@@ -377,6 +390,43 @@ def _saved_rates(extra: dict, owner: str) -> dict:
     return rates
 
 
+def _saved_nd_histories(
+    extra: dict, n_comps: int, owner: str
+) -> tuple[list[float], list[list[float]]]:
+    """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
+
+    Additive (issue #314): a payload written before it has neither key and loads
+    with empty histories. One key without the other, a value of the wrong type,
+    or sizes that disagree, means a corrupted payload.
+    """
+    if "nd_history" not in extra and "component_nd_history" not in extra:
+        return [], []
+    try:
+        saved = extra["nd_history"]
+        # Checked rather than left to float(), which accepts bools and the
+        # characters of a string such as "12".
+        if not isinstance(saved, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in saved
+        ):
+            raise TypeError("'nd_history' must be a list of numbers")
+        scalar = [float(v) for v in saved]
+        rows = np.array(extra["component_nd_history"], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"malformed {owner} state: extra fields 'nd_history' and "
+            f"'component_nd_history' must be numeric and saved together ({exc!r})"
+        ) from exc
+    # An empty history saved as nested lists (MLX) has lost its column count.
+    if not scalar and rows.shape == (0,):
+        return [], []
+    if rows.shape != (len(scalar), n_comps):
+        raise ValueError(
+            f"malformed {owner} state: restored 'component_nd_history' has shape "
+            f"{rows.shape}, expected {(len(scalar), n_comps)}"
+        )
+    return scalar, rows.tolist()
+
+
 class _UpdateStep(NamedTuple):
     """The mixing-matrix step one E-step implies, computed before the
     iteration's stopping checks and applied after them (the reference's
@@ -387,6 +437,7 @@ class _UpdateStep(NamedTuple):
     dAk: mx.array  # (n_comps, n_channels), before the lrate scaling
     newton_active: bool  # the Newton schedule is on this iteration
     no_newt: bool  # some model failed the positive-definiteness guard
+    component_nd: mx.array  # (n_comps,), squared norm of each row of dAk
 
 
 class AMICAMLXNG:
@@ -407,7 +458,19 @@ class AMICAMLXNG:
         ``ll_history[-1] - ll_history[-2]`` stays below ``min_dll`` for more than
         ``maxincs`` *consecutive* iterations (Fortran amica15.f90:1078-1090);
         ``stop_reason="min_dll"``. The counter resets on any larger gain and a
-        likelihood decrease counts as a small gain, as in Fortran.
+        likelihood decrease counts as a small gain, as in Fortran. A
+        ``min_dll`` below the ``float32_ll_tol`` tolerance is measured over
+        ``tolerance / min_dll`` iterations instead of one, because float32
+        cannot resolve it in one: thousands of iterations at the default, 33
+        for ``min_dll=1e-7`` at a log-likelihood of -3.4
+        (:func:`pamica.schedule.is_small_gain`, issue #362).
+    ``float32_ll_tol`` (8 * float32 epsilon, 9.5e-7)
+        How far the log-likelihood may fall in one iteration, relative to
+        ``max(1, |LL|)``, before the fall counts as a decrease and lowers the
+        learning rate (:func:`pamica.schedule.is_ll_decrease`, issue #362, ADR
+        0009). Without it, rounding error late in a long fit halved ``lrate``
+        down to its floor and ended the fit. ``0`` counts every decrease, as
+        the reference does. AMICATorchNG applies it to float32 fits only.
     ``use_grad_norm`` (True) / ``min_nd`` (1e-7)
         Stop once the weight-gradient RMS norm ``ndtmpsum`` falls to or below
         ``min_nd`` (Fortran amica15.f90:1091-1097); ``stop_reason="grad_norm"``.
@@ -588,10 +651,8 @@ class AMICAMLXNG:
         outlier on the ``rejstart``/``rejint``/``maxrej`` schedule (Fortran
         ``reject_data``, amica15.f90:2380-2464). The rejection statistic is
         read FROM the LLt stash (``_llt_ll``, issue #157) rather than a
-        second forward pass over the good set -- the NumPy backend's design,
-        pre-empting AMICATorchNG's own open follow-up (issue #298) to drop
-        its separate ``_sample_ll`` pass; the statistic is mathematically
-        identical either way. OFF by default, so a default fit is unaffected.
+        second forward pass over the good set, as on the NumPy and PyTorch
+        backends. OFF by default, so a default fit is unaffected.
     ``rejsig`` (3.0)
         Reject a sample when its log-likelihood is below ``mean - rejsig *
         std`` (population std) over the current good set.
@@ -662,6 +723,10 @@ class AMICAMLXNG:
         reference always does (it ignores ``scalestep``). Validated only when
         ``doscaling`` is on (an integer >= 1, or the constructor raises
         ``ValueError``); with ``doscaling`` off it is inert, never read.
+
+    ``fix_init`` (False) starts from the reference's deterministic
+    initialization instead of a random draw (issue #312), with AMICATorchNG's
+    semantics: see its docstring.
     """
 
     def __init__(
@@ -678,6 +743,7 @@ class AMICAMLXNG:
         minlrate: float = 1e-12,
         lratefact: float = 0.5,
         maxdecs: int = 5,
+        float32_ll_tol: float = schedule.FLOAT32_LL_TOL,
         use_min_dll: bool = True,
         min_dll: float = 1e-9,
         maxincs: int = 5,
@@ -720,6 +786,7 @@ class AMICAMLXNG:
         n_restarts: int = restarts.DEFAULT_N_RESTARTS,
         restart_seeds: Optional[Sequence[int]] = None,
         keep_best: bool = True,
+        fix_init: bool = False,
     ):
         self.n_channels = n_channels
         # The input channel count, kept apart from n_channels, which
@@ -746,6 +813,8 @@ class AMICAMLXNG:
         self.minlrate = minlrate
         self.lratefact = lratefact
         self.maxdecs = maxdecs
+        schedule.validate_float32_ll_tol(float32_ll_tol)
+        self.float32_ll_tol = float32_ll_tol
         # Convergence stops (issue #248), same names/defaults/semantics as
         # AMICATorchNG: the small-likelihood-gain stop (use_min_dll/min_dll/
         # maxincs) and the weight-gradient-norm stop (use_grad_norm/min_nd). See
@@ -902,7 +971,11 @@ class AMICAMLXNG:
         # name/default/semantics as AMICATorchNG. See _fit_once for the
         # per-iteration tracking and the end-of-fit restore decision.
         self.keep_best = keep_best
+        # The seed the current parameters came from: the constructor's until a
+        # fit, then the winning restart's. _init_seed keeps the constructor's,
+        # which state_dict() persists as the configuration (issue #307).
         self.seed = seed
+        self._init_seed = seed
 
         # Best-of-N restarts (issue #198), a pamica extension: Fortran has no
         # search over seeds. Resolved here so a bad configuration fails before
@@ -912,6 +985,14 @@ class AMICAMLXNG:
         self._restart_seeds = restarts.resolve_seeds(n_restarts, restart_seeds, seed)
         self.n_restarts = int(n_restarts)
         self.restart_seeds = None if restart_seeds is None else list(restart_seeds)
+        # The reference's deterministic start (issue #312, pamica.initialization).
+        self.fix_init = bool(fix_init)
+        validate_fix_init(
+            self.fix_init,
+            n_models=n_models,
+            n_restarts=self.n_restarts,
+            owner="AMICAMLXNG",
+        )
         # Per-restart records, set by fit(): index-aligned lists of the seed each
         # restart ran from, the log-likelihood it returned (NaN for a degenerate
         # restart) and why it stopped. A degenerate restart is excluded from
@@ -922,6 +1003,13 @@ class AMICAMLXNG:
 
         self.iteration = 0
         self.ll_history: list[float] = []
+        # Gradient-norm trajectory (issue #314), index-aligned with ll_history:
+        # nd_history holds the scalar norm the min_nd checks read (Fortran
+        # ndtmpsum), _component_nd its per-component squared norms (Fortran
+        # nd(iter,:)), one row of Python floats per iteration, read through the
+        # component_nd_history property.
+        self.nd_history: list[float] = []
+        self._component_nd: list[list[float]] = []
         # Mutual Information Reduction (MIR) waypoint trajectory (issue
         # #137, epic #278 Phase 3/#289), populated by fit() when mir_step >
         # 0: (iteration, mir_nats, variance) tuples from the CURRENT
@@ -1021,16 +1109,16 @@ class AMICAMLXNG:
     # Stop reasons that mark a fit as degenerate, the same set as
     # AMICATorchNG's: a non-finite log-likelihood ("nan_ll"/"singular_ll"), a
     # non-finite update direction ("nan_direction"), non-finite parameters after
-    # an update ("nan_params"). The last entry is only reachable under best-of-N
-    # restarts (issue #198): a restart whose fit raised rather than stopping,
-    # recorded as degenerate so a search in which every restart crashed still
-    # reports an unusable model.
+    # an update ("nan_params"), a fit that raised rather than stopping (issue
+    # #198), and outlier rejection that left no samples (issue #319). The last
+    # two keep a search in which every restart raised reporting an unusable model.
     _DEGENERATE_STOP_REASONS = (
         "nan_ll",
         "singular_ll",
         "nan_direction",
         "nan_params",
         restarts.ERROR_STOP_REASON,
+        restarts.REJECTION_EXHAUSTED_STOP_REASON,
     )
 
     @property
@@ -1108,8 +1196,10 @@ class AMICAMLXNG:
             Xc = sphere @ Xc
             sldet = float(-0.5 * np.log(evals).sum())
         else:
-            sphere = np.eye(data_dim)
-            sldet = 0.0
+            # The reference still divides each channel by its standard deviation
+            # (amica15.f90:516-526, issue #328); shared by every array backend.
+            sphere, sldet = variance_normalization(Xc, mean_removed=self.do_mean)
+            Xc = sphere @ Xc
 
         self.mean = mx.array(mean.astype(np.float32))
         self.sphere = mx.array(sphere.astype(np.float32))
@@ -1136,18 +1226,15 @@ class AMICAMLXNG:
         # before the float32 cast; comp_list maps each (source, model) to its
         # component, a row of A (issue #334). Identical RNG draw order to
         # AMICATorchNG.
-        A_np = initial_mixing(rng, n, m)
+        A_np = initial_mixing(rng, n, m, fix_init=self.fix_init)
         comp_list_np = np.zeros((n, m), dtype=np.int64)
         for h in range(m):
             comp_list_np[:, h] = np.arange(h * n, (h + 1) * n)
 
-        mu_np = np.zeros((nmix, ncomp))
-        for k in range(ncomp):
-            mu_np[:, k] = np.linspace(-1, 1, nmix)
-            mu_np[:, k] += 0.05 * (1 - 2 * rng.rand(nmix))
+        mu_np = initial_mu(rng, nmix, ncomp, fix_init=self.fix_init)
 
         alpha_np = np.ones((nmix, ncomp)) / nmix
-        beta_np = np.ones((nmix, ncomp)) + 0.1 * (0.5 - rng.rand(nmix, ncomp))
+        beta_np = initial_beta(rng, nmix, ncomp, fix_init=self.fix_init)
         rho_np = self.rho0 * np.ones((nmix, ncomp))
 
         self.A = mx.array(A_np.astype(np.float32))
@@ -1181,6 +1268,35 @@ class AMICAMLXNG:
         self.rholrate_cap = self.rholrate0
         self.n_newton_fallbacks = 0
         self.iteration = 0
+        self._refresh_lgamma_table()
+        self._update_unmixing_matrices()
+
+    def _apply_init_state(self, state: dict) -> None:
+        """Replace the initial parameters with ``state``'s (issue #312), as
+        ``AMICATorchNG._apply_init_state`` does, cast to float32; then rebuild
+        the arrays this backend derives from them."""
+        assert self._sphere_np is not None
+        try:
+            params = warm_start_params(
+                state,
+                n=self.n_channels,
+                n_models=self.n_models,
+                n_mix=self.n_mix,
+                n_comps=self.n_comps,
+                pdftype=self.pdftype,
+                sphere=self._sphere_np,
+                owner="AMICAMLXNG",
+            )
+        except ValueError:
+            # The instance holds an untrained start by now, so it must not keep
+            # the healthy stop reason of an earlier fit.
+            self.stop_reason = restarts.ERROR_STOP_REASON
+            raise
+        for name, value in params.items():
+            dtype = self._INT_PARAM_DTYPES.get(name, np.float32)
+            setattr(self, name, mx.array(value.astype(dtype)))
+        used = np.isin(np.arange(self.n_comps), params["comp_list"])
+        self._comp_used_arr = mx.array(used)
         self._refresh_lgamma_table()
         self._update_unmixing_matrices()
 
@@ -1860,7 +1976,7 @@ class AMICAMLXNG:
             nd.sum() / (self.n_channels * mx.maximum(used_f.sum(), 1.0))
         )
 
-        return _UpdateStep(dAk, newton_active, no_newt)
+        return _UpdateStep(dAk, newton_active, no_newt, nd)
 
     def _update_parameters(
         self, acc: dict, n_samples: int, step: Optional[_UpdateStep] = None
@@ -2267,6 +2383,11 @@ class AMICAMLXNG:
         keep = ll_vec >= (mean - self.rejsig * std)
 
         if not bool(keep.any()):
+            # This iteration's update has already been applied, so a caller that
+            # catches the error must not find a healthy stop_reason, or the
+            # likelihood of an earlier fit (issue #319).
+            self.stop_reason = restarts.REJECTION_EXHAUSTED_STOP_REASON
+            self.final_ll_ = float("nan")
             # For finite log-likelihoods the max sample is always >= mean >=
             # mean - rejsig*std (rejsig>0 is validated at construction), so it
             # is always kept; the only way every sample is dropped is a
@@ -2275,14 +2396,15 @@ class AMICAMLXNG:
             # rejsig (issue #127), which a user cannot fix by tuning rejsig.
             n_bad = int(np.count_nonzero(~np.isfinite(ll_vec)))
             if n_bad:
-                raise ValueError(
+                raise restarts.RejectionExhaustedError(
                     f"{n_bad} of {ll_vec.size} samples have a non-finite "
                     "log-likelihood; this indicates numerical instability "
                     "upstream (singular W / overflow), not a rejsig "
                     "miscalibration. Check for rank-deficient or "
                     "average-referenced data, or reduce the learning rate."
                 )
-            raise ValueError(  # defensive: unreachable for finite LL, rejsig>0
+            # Defensive: unreachable for finite LL, rejsig>0.
+            raise restarts.RejectionExhaustedError(
                 f"Outlier rejection removed all {good.size} samples "
                 f"(rejsig={self.rejsig} too aggressive for this data)."
             )
@@ -2437,6 +2559,24 @@ class AMICAMLXNG:
         return self._sphere_pinv
 
     @property
+    def component_nd_history(self) -> np.ndarray:
+        """Squared gradient norm of each component at each iteration (issue #314).
+
+        Shape ``(n_iters, n_comps)``, float64: entry ``[t, k]`` is
+        ``sum(dAk[k, :]**2)``, the squared norm of component ``k``'s step
+        direction before the learning rate scales it, which the reference keeps
+        in ``nd(iter,:)`` (amica15.f90:1760) and writes under ``write_nd``. Rows
+        are index-aligned with ``ll_history``, and columns follow ``comp_list``'s
+        component ids. ``nd_history[t]`` is the root mean square over the
+        components in use, ``sqrt(sum(row) / (n_channels * n_used))``; a component
+        ``share_comps`` merged away reads 0. Like ``ll_history``, it is the true
+        trajectory, which a ``keep_best`` restore does not rewrite.
+        """
+        if not self._component_nd:
+            return np.empty((0, self.n_comps))
+        return np.array(self._component_nd, dtype=np.float64)
+
+    @property
     def comp_used(self) -> mx.array:
         """Boolean mask (n_comps,) of components still referenced by comp_list.
 
@@ -2515,6 +2655,7 @@ class AMICAMLXNG:
         "_comp_used_arr", "_lgamma_table", "_logdet_W", "_nd_arr",
         # ... the schedule/counters a fit mutates ...
         "iteration", "ll_history", "final_ll_", "stop_reason",
+        "nd_history", "_component_nd",
         "n_newton_fallbacks", "n_kurt_done",
         "lrate", "lrate_cap", "newtrate", "rholrate", "rholrate_cap",
         # ... the LLt stash and its materialized arrays (issue #157, epic
@@ -2568,6 +2709,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[Union[dict, str, Path]] = None,
+        checkpoint_dir: Optional[Union[str, Path]] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Fit the model, running ``n_restarts`` fits and keeping the best.
 
@@ -2583,19 +2727,43 @@ class AMICAMLXNG:
         ``restart_lls_`` (NaN where a restart ended degenerate) and
         ``restart_stop_reasons_``; the winner is named in one INFO log line. A
         degenerate restart (``nan_ll``/``singular_ll``/``nan_direction``/
-        ``nan_params``) is excluded from selection but recorded; if every restart is degenerate the
-        model is left holding the last one.
+        ``nan_params``, ``rejection_exhausted`` when outlier rejection left no
+        samples, or ``restart_error`` when the fit raised otherwise) is excluded
+        from selection but recorded; if every restart is degenerate the model is
+        left holding the last one.
 
         ``mir_step``, as :meth:`_fit_once`, is passed through to every
         restart unchanged.
+
+        ``init_state``, ``checkpoint_dir`` and ``writestep`` (issue #312) are
+        ``AMICATorchNG.fit``'s: a warm start from an earlier fit's parameters,
+        and a checkpoint every ``writestep`` iterations. Checkpoints here are
+        ``checkpoint_iter_NNNNNN.npz`` files, which :meth:`load`, ``AMICA.load``
+        and ``init_state`` all read.
         """
         seeds = self._restart_seeds
+        start = (
+            None
+            if init_state is None
+            else load_init_state(init_state, n_restarts=len(seeds), owner="AMICAMLXNG")
+        )
+        directory = prepare_checkpoint_dir(
+            checkpoint_dir, writestep, owner="AMICAMLXNG"
+        )
         if len(seeds) == 1:
             # Single-restart path: seeds[0] IS self.seed unless the caller
             # passed an explicit one-element restart_seeds, so nothing here
             # perturbs the pre-#198 fit.
             self.seed = seeds[0]
-            self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+            self._fit_once(
+                X,
+                max_iter=max_iter,
+                verbose=verbose,
+                mir_step=mir_step,
+                init_state=start,
+                checkpoint_dir=directory,
+                writestep=writestep,
+            )
             self.restart_seeds_ = list(seeds)
             self.restart_lls_ = [
                 float("nan") if self.final_ll_ is None else float(self.final_ll_)
@@ -2610,17 +2778,25 @@ class AMICAMLXNG:
         for index, seed in enumerate(seeds):
             self.seed = seed
             try:
-                self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
-            except RuntimeError as exc:
+                self._fit_once(
+                    X,
+                    max_iter=max_iter,
+                    verbose=verbose,
+                    mir_step=mir_step,
+                    checkpoint_dir=restart_checkpoint_dir(directory, index),
+                    writestep=writestep,
+                )
+            except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # An ill-conditioned A makes _update_unmixing_matrices raise
                 # (the issue #274 condition-number guard, which replaced MLX's
                 # process abort with a catchable RuntimeError). That guard keeps
                 # the process alive; this keeps the *search* alive, so one bad
                 # basin cannot discard the restarts that already succeeded.
-                # Mirrors AMICATorchNG._fit_restarts exactly, including catching
-                # only RuntimeError so a ValueError from _fit_once's argument
-                # checks still propagates.
-                self.stop_reason = restarts.ERROR_STOP_REASON
+                # Outlier rejection that leaves no samples is handled the same
+                # way (issue #319). Mirrors AMICATorchNG._fit_restarts exactly,
+                # including catching only that one ValueError subclass, so a
+                # ValueError from _fit_once's argument checks still propagates.
+                self.stop_reason = restarts.failure_stop_reason(exc)
                 self.final_ll_ = float("nan")
                 logger.warning(
                     "%s", restarts.error_message(index, len(seeds), seed, exc)
@@ -2664,6 +2840,9 @@ class AMICAMLXNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[dict] = None,
+        checkpoint_dir: Optional[Path] = None,
+        writestep: int = 0,
     ) -> "AMICAMLXNG":
         """Run one fit (one initialization, one EM loop) -- what :meth:`fit`
         calls once per restart. ``X`` is ``(n_channels, n_samples)``.
@@ -2729,6 +2908,9 @@ class AMICAMLXNG:
         whose ``ValueError`` is caught and logged here rather than propagated
         (issue #283; issue #300 chose to keep that upfront-vs-downstream
         split).
+
+        ``init_state`` and ``checkpoint_dir`` arrive already read and checked by
+        :meth:`fit`: the state dict, and the directory this restart writes to.
         """
         if X.ndim != 2:
             raise ValueError(f"X must be 2D (n_channels, n_samples), got {X.shape}")
@@ -2768,9 +2950,15 @@ class AMICAMLXNG:
         X_t = self._preprocess(X)
         n_total = X_t.shape[1]
         self._initialize_parameters()
+        # Cleared before the warm start, so that a refused init_state does not
+        # leave an earlier fit's record beside the new, untrained parameters.
         self.ll_history = []
+        self.nd_history = []
+        self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.stop_reason = "max_iter"
         self.good_idx = mx.arange(n_total) if self.do_reject else None
 
@@ -2870,7 +3058,14 @@ class AMICAMLXNG:
             # The stash scatter (_accumulate_blocks) is part of the same lazy
             # graph as ll_arr, so materializing both here costs exactly the
             # one sync this line already paid -- not a second one (issue #157).
-            mx.eval(ll_arr, self._llt_logv, self._llt_ll, step.dAk, self._nd_arr)
+            mx.eval(
+                ll_arr,
+                self._llt_logv,
+                self._llt_ll,
+                step.dAk,
+                self._nd_arr,
+                step.component_nd,
+            )
             ll = float(ll_arr.item())
             if not math.isfinite(ll):
                 self.stop_reason = "nan_ll" if math.isnan(ll) else "singular_ll"
@@ -2895,6 +3090,9 @@ class AMICAMLXNG:
             # parameters whose (finite) likelihood was just recorded (as
             # AMICATorchNG does). Both were materialized with the likelihood.
             nd_now = self._ndtmpsum
+            assert nd_now is not None  # set by _update_direction
+            self.nd_history.append(nd_now)
+            self._component_nd.append(np.array(step.component_nd).tolist())
             if not (
                 nd_now is not None
                 and math.isfinite(nd_now)
@@ -2910,7 +3108,8 @@ class AMICAMLXNG:
                 break
 
             # Learning-rate control (Fortran amica15.f90:1051-1097): anneal the
-            # working lrate (and the working rho rate) on an LL decrease; ratchet
+            # working lrate (and the working rho rate) on an LL decrease beyond
+            # float32 rounding error (schedule.is_ll_decrease, issue #362); ratchet
             # the ceilings after maxdecs persistent decreases. All of it runs
             # before this iteration's update, as in the reference, so the update
             # below already uses the new rates.
@@ -2940,7 +3139,12 @@ class AMICAMLXNG:
             # amica15.f90:1051-1098.
             have_prev = len(self.ll_history) > 1
             leave = False
-            if have_prev and ll < self.ll_history[-2]:
+            if have_prev and schedule.is_ll_decrease(
+                ll,
+                self.ll_history[-2],
+                is_float32=True,
+                float32_ll_tol=self.float32_ll_tol,
+            ):
                 if self.lrate <= self.minlrate:
                     logger.warning(
                         "lrate floor (%g) reached at iter %d; stopping.",
@@ -2988,9 +3192,16 @@ class AMICAMLXNG:
             # where the LL just decreased (a decrease is always "less than" a
             # positive min_dll, so it also increments numincs there, matching
             # Fortran exactly). numincs resets to 0 on any gain >= min_dll; stops
-            # only after MORE than maxincs *consecutive* small gains.
+            # only after MORE than maxincs *consecutive* small gains. A min_dll
+            # below float32 resolution is measured over more than one iteration
+            # (schedule.is_small_gain, issue #362).
             if have_prev and self.use_min_dll:
-                if ll - self.ll_history[-2] < self.min_dll:
+                if schedule.is_small_gain(
+                    self.ll_history,
+                    self.min_dll,
+                    is_float32=True,
+                    float32_ll_tol=self.float32_ll_tol,
+                ):
                     numincs += 1
                     if numincs > self.maxincs:
                         logger.warning(
@@ -3046,15 +3257,11 @@ class AMICAMLXNG:
             #
             # DESIGN DECISION (epic #278 Phase 3/#289): the statistic is read
             # FROM the stash just written above (self._llt_ll indexed by
-            # good_idx), the NumPy backend's design (numpy_impl/core.py's
-            # _last_ll_samples), rather than AMICATorchNG's extra
-            # _sample_ll forward pass over the good set -- which open issue
-            # #298 records as the pass to eliminate there. The statistic is
-            # mathematically identical either way (both read the same
-            # per-sample logsumexp); this backend simply never pays for the
-            # second pass in the first place. Fancy-indexed straight out of
-            # the mx stash, so no host round-trip is needed to decide whether
-            # to reject.
+            # good_idx), as the NumPy backend (numpy_impl/core.py's
+            # _last_ll_samples) and AMICATorchNG (issue #298) do, so a
+            # rejection needs no second forward pass over the good set.
+            # Fancy-indexed straight out of the mx stash, so no host round-trip
+            # is needed to decide whether to reject.
             will_reject = schedule.rejection_due(
                 self.do_reject, it, self.rejstart, self.rejint, self.numrej, self.maxrej
             )
@@ -3153,15 +3360,13 @@ class AMICAMLXNG:
             # kurt_start counts from 1, like every reference schedule. num_kurt=0
             # disables switching (the family stays at its pdftype=1
             # super-Gaussian init). Placed BEFORE the sharing hook below, matching
-            # AMICATorchNG's source order -- component sharing does not
-            # synchronize pdtype across merged columns (see
-            # shared_components()), so running the switch first means a
-            # just-merged pair still gets independently re-evaluated kurtosis
-            # this same iteration. This ordering is documentation, not a
-            # regression-tested contract: no test here pins the hooks' relative
-            # order (both are no-ops for most configurations, and share_comps
-            # x pdftype=1 has no bit-exact oracle either way to pin against), so
-            # a future accidental swap would not be caught by the suite.
+            # AMICATorchNG's source order. Switching first evaluates kurtosis
+            # on the pre-merge W; the reverse order would use the W rebuilt
+            # from the merged comp_list, which can change the selected
+            # families. This relative order is pinned across
+            # AMICATorchNG and AMICAMLXNG by
+            # pamica/tests/test_hook_ordering.py (issue #320), which notes
+            # that share_comps x pdftype=1 has no bit-exact Fortran oracle.
             if self.do_choose_pdfs and self.n_kurt_done < self.num_kurt:
                 if schedule.periodic_due(it, self.kurt_start, self.kurt_int):
                     self._choose_pdfs(X_use)
@@ -3185,6 +3390,16 @@ class AMICAMLXNG:
             ):
                 self._identify_shared_comps()
                 self._update_unmixing_matrices()
+
+            # Periodic checkpoint (issue #312), where the reference writes its
+            # own: after the update and before rejection (amica15.f90:1122-1140).
+            if checkpoint_dir is not None and schedule.every(it, writestep):
+                write_checkpoint(
+                    checkpoint_dir,
+                    it,
+                    ".npz",
+                    lambda f: self._savez(f, checkpoint_state(self.state_dict())),
+                )
 
             # MIR waypoint (issue #137), following AMICATorchNG's idiom.
             # Computed from the CURRENT W/sphere (just rebuilt above by
@@ -4179,6 +4394,7 @@ class AMICAMLXNG:
             "minlrate": self.minlrate,
             "lratefact": self.lratefact,
             "maxdecs": self.maxdecs,
+            "float32_ll_tol": float(self.float32_ll_tol),
             "use_min_dll": self.use_min_dll,
             "min_dll": self.min_dll,
             "maxincs": self.maxincs,
@@ -4235,7 +4451,10 @@ class AMICAMLXNG:
             "pcadb": None if self.pcadb is None else float(self.pcadb),
             "mineig": self.mineig,
             "mineig_rel": self.mineig_rel,
-            "seed": self.seed,
+            # The constructor's seed, from which a reload derives the restart
+            # seeds; the winning restart's is ``winner_seed`` in ``extra``
+            # (issue #307). Plain int for the same reason as pcakeep above.
+            "seed": None if self._init_seed is None else int(self._init_seed),
             # Best-of-N restarts (issue #198). Persisted so a reloaded model
             # reconstructs its exact configuration; the restart the fit
             # actually kept is in ``extra`` below.
@@ -4248,12 +4467,19 @@ class AMICAMLXNG:
             # falls back to the constructor default (True) -- no
             # format_version bump needed (same precedent as torch's #207).
             "keep_best": self.keep_best,
+            # Additive (issue #312): a payload without it was drawn at random.
+            "fix_init": self.fix_init,
         }
         params = {name: np.array(getattr(self, name)) for name in self._PARAM_ARRAYS}
         extra = {
             "sldet": float(self.sldet),
             "iteration": int(self.iteration),
             "ll_history": [float(v) for v in self.ll_history],
+            # Additive (issue #314), NOT in _EXTRA_KEYS, see
+            # _saved_nd_histories. Nested lists because save() JSON-encodes
+            # ``extra``.
+            "nd_history": [float(v) for v in self.nd_history],
+            "component_nd_history": self.component_nd_history.tolist(),
             "final_ll": None if self.final_ll_ is None else float(self.final_ll_),
             "stop_reason": self.stop_reason,
             "n_kurt_done": int(self.n_kurt_done),
@@ -4268,6 +4494,9 @@ class AMICAMLXNG:
             "restart_seeds_": list(self.restart_seeds_),
             "restart_lls_": [float(v) for v in self.restart_lls_],
             "restart_stop_reasons_": list(self.restart_stop_reasons_),
+            # The seed the persisted parameters came from (self.seed after a
+            # fit); config["seed"] is the constructor's (issue #307).
+            "winner_seed": None if self.seed is None else int(self.seed),
             # Outlier rejection (issue #123's AMICATorchNG mechanism, epic
             # #278 Phase 3/#289). Deliberately NOT added to _EXTRA_KEYS
             # (which _load_params checks strictly): these are the first
@@ -4482,6 +4711,9 @@ class AMICAMLXNG:
         self.sldet = extra["sldet"]
         self.iteration = extra["iteration"]
         self.ll_history = list(extra["ll_history"])
+        self.nd_history, self._component_nd = _saved_nd_histories(
+            extra, self.n_comps, "AMICAMLXNG"
+        )
         self.final_ll_ = extra["final_ll"]
         self.stop_reason = extra["stop_reason"]
         self.n_kurt_done = extra["n_kurt_done"]
@@ -4493,6 +4725,11 @@ class AMICAMLXNG:
         self.restart_seeds_ = list(extra["restart_seeds_"])
         self.restart_lls_ = list(extra["restart_lls_"])
         self.restart_stop_reasons_ = list(extra["restart_stop_reasons_"])
+        # Additive (issue #307), NOT in _EXTRA_KEYS: a payload without this key
+        # stored the winner's seed as config["seed"], which the constructor
+        # already put in self.seed. Only self.seed is set, so a refit still
+        # derives its restart seeds from the constructor's.
+        self.seed = extra.get("winner_seed", self.seed)
         # Additive-only (issue #123's AMICATorchNG mechanism, epic #278
         # Phase 3/#289), NOT in _EXTRA_KEYS: a payload written before Phase 3
         # simply has no rejection state, and a good_idx of None / numrej of 0
@@ -4537,9 +4774,14 @@ class AMICAMLXNG:
         refusal guards as :meth:`state_dict` (unfitted, degenerate, or
         non-finite parameters).
         """
-        state = self.state_dict()
+        self._savez(filepath, self.state_dict())
+
+    @staticmethod
+    def _savez(file: Union[str, IO[bytes]], state: dict) -> None:
+        """Write a :meth:`state_dict` to a path or an open binary file, for
+        :meth:`save` and the periodic checkpoints."""
         np.savez_compressed(
-            filepath,
+            file,
             format_version=state["format_version"],
             config=json.dumps(state["config"]),
             extra=json.dumps(state["extra"]),

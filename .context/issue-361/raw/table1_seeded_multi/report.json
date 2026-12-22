@@ -1,0 +1,41 @@
+{
+  "bundled": {
+    "tier": "bundled",
+    "n_channels": 32,
+    "n_frames": 30504,
+    "k": 29.7890625,
+    "wall_clock_s": 2684.648931292002,
+    "single_model": {},
+    "multimodel": {
+      "n_runs_requested": 20,
+      "n_fortran_ok": 20,
+      "n_ng_ok": 20,
+      "corr_within_fortran_mean": 0.6349648133964149,
+      "corr_within_fortran_sd": 0.04334423799285926,
+      "corr_within_ng_mean": 0.6376031888481765,
+      "corr_within_ng_sd": 0.0424716014598481,
+      "corr_between_mean": 0.6381138680907675,
+      "corr_between_sd": 0.045954846033066356,
+      "corr_diff_between_minus_within_fortran": 0.003149054694352671,
+      "corr_perm_p_not_worse": 0.6762661866906655,
+      "amari_within_fortran_mean": 0.1629603931867458,
+      "amari_within_fortran_sd": 0.018827781846203817,
+      "amari_within_ng_mean": 0.17623288658259578,
+      "amari_within_ng_sd": 0.025328776779805127,
+      "amari_between_mean": 0.16856764459927567,
+      "amari_between_sd": 0.023468751651215095,
+      "amari_diff_between_minus_within_fortran": 0.005607251412529879,
+      "amari_perm_p_not_worse": 0.052997350132493376,
+      "fortran_ll_mean": -3.3547761882153915,
+      "fortran_ll_sd": 0.002696460900803374,
+      "ng_ll_mean": -3.354145177582788,
+      "ng_ll_sd": 0.002921024726455666,
+      "ll_ks_p": 0.9831368772656193
+    },
+    "score_functions": {
+      "max_log_pdf_diff": 8.881784197001252e-16,
+      "max_score_diff": 1.7763568394002505e-15,
+      "max_sufficient_stats_diff": 4.547473508864641e-13
+    }
+  }
+}
