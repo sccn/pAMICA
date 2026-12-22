@@ -48,6 +48,7 @@ import json
 import logging
 import os
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
@@ -284,7 +285,10 @@ def read_state_file(path: Path) -> dict:
             version = int(raw.pop("format_version"))
         except FileNotFoundError:
             raise
-        except (KeyError, ValueError, EOFError, OSError, zipfile.BadZipFile) as exc:
+        except (
+            KeyError, TypeError, ValueError, EOFError, OSError,
+            zipfile.BadZipFile, zlib.error,
+        ) as exc:  # fmt: skip
             raise ValueError(f"cannot read an AMICA state from {path}: {exc}") from exc
         return {"format_version": version, "params": raw, **meta}
 
@@ -328,11 +332,18 @@ def load_init_state(init_state: Any, *, n_restarts: int, owner: str) -> dict:
         )
     if "wrapper" in state and isinstance(state.get("backend"), dict):
         state = state["backend"]  # an AMICA.save payload around the state
-    missing = [name for name in ("format_version", "params") if name not in state]
+    sections = ("format_version", "config", "params")
+    missing = [name for name in sections if name not in state]
     if missing:
         raise ValueError(
             f"{owner}: init_state is not a state_dict(): missing {missing}"
         )
+    for name in ("config", "params"):
+        if not isinstance(state[name], dict):
+            raise ValueError(
+                f"{owner}: init_state is not a state_dict(): its {name} is a "
+                f"{type(state[name]).__name__}, not a dict"
+            )
     return state
 
 
@@ -380,17 +391,21 @@ def warm_start_params(
     Raises
     ------
     ValueError
-        If the state's format is unknown, a parameter is missing, non-finite or
-        of the wrong size, a model's block of ``A`` is singular, or its sources
-        were fitted with another density family.
+        If the state's format is unknown, a parameter or the sphere is missing
+        or non-finite, a parameter has the wrong size, a model's block of ``A``
+        is singular, or its sources were fitted with another density family.
     """
     version = state["format_version"]
+    # Checked before the lookup below, where True and 1.0 would equal 1 and a
+    # list would raise TypeError.
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError(
+            f"{owner}: init_state's format_version must be an integer, got {version!r}"
+        )
     # Only a NumPy state names its backend; "dtype" is PyTorch-only.
-    backend = state.get("backend") or (
-        "torch" if "dtype" in state.get("config", {}) else "mlx"
-    )
+    backend = state.get("backend") or ("torch" if "dtype" in state["config"] else "mlx")
     layout = (backend, version)
-    if layout not in _ROW_LAYOUTS | _COLUMN_LAYOUTS:
+    if not isinstance(backend, str) or layout not in _ROW_LAYOUTS | _COLUMN_LAYOUTS:
         raise ValueError(
             f"{owner}: init_state has an unsupported format_version {version!r}"
         )
@@ -454,6 +469,9 @@ def warm_start_params(
         )
 
     old_sphere = _as_numpy(saved["sphere"])
+    # A NaN would make the comparison below false and skip its warning.
+    if not np.isfinite(old_sphere).all():
+        raise ValueError(f"{owner}: init_state's sphere has non-finite values")
     if old_sphere.shape != sphere.shape or np.linalg.norm(
         old_sphere - sphere
     ) > _SPHERE_RTOL * np.linalg.norm(sphere):

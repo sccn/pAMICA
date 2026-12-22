@@ -231,24 +231,48 @@ def _read_payload(filepath: str) -> dict:
     A file from :meth:`AMICA.save` already is one. A checkpoint (issue #312)
     holds only a backend's ``state_dict``, so the wrapper section is filled in
     from its config: an ``.npz`` file is AMICAMLXNG's, and a ``.pt`` file with
-    the state's own sections at the top level is AMICATorchNG's.
+    the state's own sections at the top level is AMICATorchNG's. A NumPy
+    ``state_dict`` has the same sections but no loader, so it is refused, as is
+    a file whose contents are not a state (``ValueError``).
     """
     if Path(filepath).suffix == ".npz":
-        backend, state = "mlx", _state_to_payload(read_state_file(Path(filepath)))
+        backend, state = "mlx", read_state_file(Path(filepath))
     else:
         payload = torch.load(filepath, weights_only=True)
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"malformed AMICA save file {filepath!r}: it holds a "
+                f"{type(payload).__name__}, not a saved model."
+            )
         if "wrapper" in payload or not {"config", "params", "extra"} <= set(payload):
             return payload
+        if payload.get("backend") == "numpy":
+            raise ValueError(
+                f"{filepath!r} holds an AMICA_NumPy state_dict(), which AMICA "
+                "cannot load as a model; pass it to fit(init_state=...) to start "
+                "a fit from it."
+            )
         backend, state = "torch", payload
+    config = state["config"]
+    if not isinstance(config, dict):
+        raise ValueError(
+            f"malformed AMICA save file {filepath!r}: its config is a "
+            f"{type(config).__name__}, not a dict."
+        )
+    missing = [name for name in ("n_models", "n_mix") if name not in config]
+    if missing:
+        raise ValueError(
+            f"malformed AMICA save file {filepath!r}: its config is missing {missing}."
+        )
     return {
         "format_version": _SAVE_FORMAT_VERSION,
         "wrapper": {
-            "n_models": state["config"]["n_models"],
-            "n_mix": state["config"]["n_mix"],
+            "n_models": config["n_models"],
+            "n_mix": config["n_mix"],
             "verbose": True,
             "backend": backend,
         },
-        "backend": state,
+        "backend": _state_to_payload(state) if backend == "mlx" else state,
     }
 
 
