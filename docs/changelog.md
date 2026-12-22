@@ -69,6 +69,17 @@ The error is now `pamica.restarts.RejectionExhaustedError`, a subclass of `Value
 and the instance is left marked degenerate where it used to report a healthy stop.
 Other `ValueError`s, such as a wrong data shape, still end the search.
 
+### Validation harness and sample data
+
+**An installed pamica can now run the validation harness, with `python -m pamica.validate`, on a sample EEG recording that ships with the package (issue #363).**
+Both were in the source repository only.
+The wheel now carries the EEGLAB sample recording (32 channels, 30504 samples) and its parameter files,
+which makes it about 3.9 MB; `importlib.resources.files("pamica.sample_data")` locates them.
+The 13.7 MB `amica15mac` binary stays in the repository,
+so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the release binary it downloads) or the binary named by `--fortran-binary`,
+and it skips the comparison with a warning when it finds neither.
+In a source checkout, `validate_implementations.py` still works with the same options and imports.
+
 ### Performance
 
 **Outlier rejection on the PyTorch backend no longer scores the data a second time.**
