@@ -23,6 +23,21 @@ The reference binary itself stops working with `do_sphere 0` because of a missin
 so the backends are checked against its source and against each other;
 the [differences guide](guides/amica-differences.md#do_spherefalse-divides-each-channel-by-its-standard-deviation-issue-328) has the details.
 
+### float32 fits
+
+**Behavior change: long float32 fits, on MLX or with `dtype=torch.float32`, no longer stop early on rounding error.**
+Late in a fit, the log-likelihood gains per iteration are smaller than float32 can resolve.
+Every downward rounding step used to halve the learning rate, and six steps without a gain met the `min_dll` stop (issue #362).
+A float32 fit now counts a decrease only when it exceeds `float32_ll_tol` (new, 9.5e-7 by default) times `max(1, |LL|)`, where LL is the log-likelihood,
+and it measures a `min_dll` below that tolerance over more than one iteration.
+On the bundled 32-channel sample (Newton on, up to 2000 iterations, seeds 42 and 7), PyTorch float32 and MLX fits used to stop at iterations 960 to 1090.
+They now run all 2000, end within 3.0e-6 of the float64 log-likelihood (5.9e-5 to 3.6e-4 below it before),
+and match every float64 component at a correlation of 0.9999 or higher.
+A long float32 fit can therefore take more iterations; pass a larger `min_dll`, such as `1e-7`, to stop it sooner.
+`float32_ll_tol=0` restores the earlier behavior.
+float64 fits, the default on the PyTorch and NumPy backends, are bit-identical to before.
+The [differences guide](guides/amica-differences.md#float32-fits-ignore-decreases-within-rounding-error-issue-362) has the details.
+
 ### Native binary
 
 **`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**

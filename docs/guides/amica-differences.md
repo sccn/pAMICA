@@ -29,6 +29,7 @@ that is not listed, that is a bug worth
 | 15 | Restart after a non-finite likelihood (NumPy backend only) | within the first `restartiter` iterations, redraws `A` up to `maxrestarts + 1` times (`numrestarts > maxrestarts` ends the run, amica15.f90:1022-1049); `startover` is set at :1046 and never cleared, so after the first restart the binary never calls `update_params` again (:1115-1122) and the redrawn parameters are never fitted | redraws `A` up to `maxrestarts` times within the same window (counted from 1; `restartiter=0` disables it) and resumes fitting after each restart, with the learning rates and likelihood history reset; the restart uses up that iteration of `max_iter` | the reference's recovery path cannot resume, so its count has nothing to recover into; a restart that fits is the evident intent. PyTorch and MLX have no restart-on-NaN path at all: they stop on the non-finite likelihood (`stop_reason="nan_ll"`), and their `n_restarts` (row 10) is a different mechanism | none for the stalled loop; `maxrestarts` one higher reproduces the reference's count, and `restartiter=0` stops on the first non-finite likelihood, as the reference does with `restartiter=0` |
 | 16 | Defaults of `input.param` keys | the compiled-in defaults are single-precision literals widened to double (amica15_header.f90:66-74), so a key missing from `input.param` takes the float32 rounding of its default: `comp_thresh` is 0.9900000095, and likewise `mineig`, `minlrate`, `rholrate`, `rholratefact`, `invsigmin`, `min_dll`, `min_grad_norm` and `lrate` (0.1000000015, printed by the binary; without the key its ceiling `lrate0` is never set, and the binary's `lrate` drops to 0 after the first iteration); a value given in `input.param` is read as double | the decimal values (`lrate=0.1`), given or defaulted | they are user inputs, and the reference reads any value it is given as double; pamica's native engine and the seeded oracles write every one of these keys, so they never meet the compiled-in values. The constants the reference hard-codes the same way are its values in every backend since issue #344 ([below](#single-precision-constants-issue-344)) | pass the float32 rounding, for example `lrate=float(numpy.float32(0.1))` |
 | 17 | Default settings | the compiled defaults (amica15_header.f90); EEGLAB's `runamica15.m` writes its own choices into `input.param` | the compiled defaults, except `pdftype=0`, `block_size=8192` and `max_iter=100` (and the settings of rows 1, 3 and 9) | the binary falls back to its compiled values for any key an `input.param` leaves out; the three exceptions are explained in [Default settings](#default-settings-issue-354) | fit from the run's `input.param` with `AMICA.from_params_file`, or pass its values ([Reproducing an EEGLAB run](#reproducing-an-eeglab-run)) |
+| 18 | Likelihood decreases in a float32 fit | computes in float64 only; any decrease halves `lrate` (amica15.f90:1056), and a gain below `min_dll` counts toward that stop (:1079) | float64 fits do the same; float32 fits (`dtype=torch.float32`, or MLX) count a decrease only beyond `float32_ll_tol` (8 float32 epsilons, 9.5e-7) times the log-likelihood's magnitude (at least 1), and measure a smaller `min_dll` over several iterations | late in a long fit the gains fall below float32 resolution, and rounding error alone drove `lrate` to its floor or met `min_dll`; [details below](#float32-fits-ignore-decreases-within-rounding-error-issue-362) | `float32_ll_tol=0`, or a float64 fit |
 
 Rows 1, 2 and 7 arrived with [ADR 0004](https://github.com/sccn/pAMICA/blob/main/.context/decisions/0004-rank-deficient-input-handling.md);
 row 3 with ADR 0003; row 5 with issue #50, extended to the raw backends by issue #306 and to non-finite steps and updates by issue #339; row 8 with issues #60, #240 and #334;
@@ -37,7 +38,8 @@ row 12 with issue #323; row 13 with issue #328;
 row 14 with issue #333 (ADR 0006);
 row 15 with issue #335, which also made the NumPy restart window count from 1;
 row 16 with issue #344, which adopted the reference's hard-coded single-precision constants;
-row 17 with issue #354, which made the wrappers take the backends' defaults.
+row 17 with issue #354, which made the wrappers take the backends' defaults;
+row 18 with issue #362 (ADR 0009).
 
 The A-freeze is the reference's arithmetic, applied as it is (issue #345):
 once `iter >= share_start`, every iteration with `mod(iter, share_iter) <= 5` holds the `A` update,
@@ -1026,6 +1028,33 @@ Three kinds of single-precision literal keep their decimal values in pamica:
 - the starting values of the rejection pass's running maximum and minimum log-likelihood (amica15.f90:2210-2211), which pamica does not need.
 
 `pamica/tests/test_reference_constants.py` pins the sweep of both reference sources that found these.
+
+## float32 fits ignore decreases within rounding error (issue #362)
+
+The reference halves `lrate` whenever the log-likelihood falls, and it computes in float64.
+Late in a long fit, the gains per iteration drop below what a float32 log-likelihood resolves,
+which is 2.4e-7 at a log-likelihood of -3.4, and rounding makes it step down about as often as up.
+Each of those steps used to halve `lrate`, so a float32 Newton fit could end on the `lrate` floor,
+or on `min_dll` after six rounding steps without a gain, while the float64 fit was still improving.
+
+float32 fits now treat the two comparisons as follows, on the PyTorch and MLX backends alike:
+
+- **Decrease:** the log-likelihood has to fall by more than `float32_ll_tol * max(1, |LL|)` in one iteration.
+  The default of 8 float32 epsilons is 3.2e-6 at a log-likelihood of -3.4,
+  about four times the largest rounding step measured at the default `block_size=8192` and twice that at 512.
+- **`min_dll`:** a value below that tolerance is measured over `tolerance / min_dll` iterations instead of one.
+  At the default `1e-9` that is thousands of iterations, so a long float32 fit usually ends on `max_iter`.
+  To stop once the likelihood is flat to float32 precision, raise it: `min_dll=1e-7` looks back 33 iterations at a log-likelihood of -3.4.
+
+On the bundled 32-channel sample (Newton, 2000 iterations, default stops, seeds 42 and 7),
+PyTorch float32 and MLX fits used to stop at iterations 960 to 1090,
+with a final log-likelihood 5.9e-5 to 3.6e-4 below the float64 fit's.
+They now run all 2000 iterations, end within 3.0e-6 of it, and match every component at a correlation of 0.9999 or higher (0.94 to 0.997 before, for the weakest component).
+
+float64 fits, on PyTorch and NumPy, keep the reference's comparisons and are bit-identical to before.
+`float32_ll_tol=0` restores those comparisons in float32, bit for bit.
+Rounding error grows as blocks shrink: at `block_size=128` some steps exceeded the default tolerance.
+`pamica/tests/test_float32_lrate_tolerance.py` checks all of this against the code before the change.
 
 ## Unmapped Fortran keywords
 

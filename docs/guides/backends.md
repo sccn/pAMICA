@@ -136,6 +136,16 @@ With the PyTorch backend, `AMICA(device=...)` accepts `"cuda"`, `"cpu"`, `"mps"`
   from the MLX backend (see below), not float32 itself. Use it for exploratory or
   large-scale runs where exact reference parity is not required.
 
+A float32 log-likelihood resolves steps of about 2.4e-7 at the usual values near -3.4,
+and late in a long fit the gains per iteration are smaller than that.
+So a float32 fit, on PyTorch or MLX, lowers its learning rate only when the likelihood falls by more than its rounding error:
+`float32_ll_tol` (8 float32 epsilons, 9.5e-7) times `max(1, |LL|)`.
+It also measures the `min_dll` stop over many iterations, because the default `1e-9` is far below one float32 step.
+Expect a long float32 fit to run to `max_iter`;
+to stop it once the likelihood is flat to float32 precision, pass a larger `min_dll`, for example `1e-7`.
+`float32_ll_tol=0` counts every decrease, as float64 fits and the reference do
+([why, with measurements](amica-differences.md#float32-fits-ignore-decreases-within-rounding-error-issue-362)).
+
 ## Performance on real EEG
 
 Measured on real 70-channel EEG (see the project benchmarks and
