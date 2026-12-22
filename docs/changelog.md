@@ -53,7 +53,7 @@ The [differences guide](guides/amica-differences.md#float32-fits-ignore-decrease
 It used to set only `OMP_NUM_THREADS`, which the binary overrides with `max_threads` from its `input.param`,
 so every run that did not also pass `max_threads` used 10 threads (issue #358).
 `threads` is now written as `max_threads` too, and the default per-thread `block_size` is split over that count.
-Passing `threads` and `max_threads` with different values raises a `ValueError`, and so does a `threads` or `max_threads` that is not a positive integer, such as `0` or `-1`; decimal text such as `"4"` counts as an integer.
+Passing `threads` and `max_threads` with different values raises a `ValueError`, and so does a `threads` or `max_threads` that is not a positive integer, such as `0` or `-1`; decimal text such as `"4"` counts as an integer for `max_threads` only.
 The binary's block is `max_threads * block_size` samples,
 so a run that passes both `threads` and `block_size`, without `max_threads`, now uses a different block and follows a slightly different trajectory;
 pass `max_threads=10` in place of `threads` to keep the earlier behavior.

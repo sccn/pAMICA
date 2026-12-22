@@ -121,18 +121,20 @@ def _fmt(v: object) -> str:
     return str(v)
 
 
-def _thread_count(threads: object, name: str = "threads") -> int:
-    """``threads`` as an ``int``, or a ``ValueError`` if it is not a positive
-    integer. ``name`` is the setting's name in that error. Decimal text such as
-    ``"4"`` counts, since a value copied from an ``input.param`` file arrives as
-    text."""
+def _thread_count(
+    value: object, name: str = "threads", *, allow_text: bool = False
+) -> int:
+    """``value`` as an ``int``, or a ``ValueError`` if it is not a positive
+    integer. ``name`` is the setting's name in that error. With ``allow_text``,
+    ASCII decimal text such as ``"4"`` also counts, since a ``max_threads`` read
+    from an ``input.param`` file arrives as text."""
     count: int | None = None
-    if isinstance(threads, str) and threads.isdecimal():
-        count = int(threads)
-    elif isinstance(threads, (int, np.integer)) and not isinstance(threads, bool):
-        count = int(threads)
+    if allow_text and isinstance(value, str) and value.isascii() and value.isdecimal():
+        count = int(value)
+    elif isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+        count = int(value)
     if count is None or count < 1:
-        raise ValueError(f"{name} must be a positive integer; got {threads!r}")
+        raise ValueError(f"{name} must be a positive integer; got {value!r}")
     return count
 
 
@@ -233,7 +235,14 @@ class AMICANative:
         if self.threads is None or "max_threads" not in params:
             return
         max_threads = params["max_threads"]
-        # str(): a value passed as a file's text ("10") reads the same.
+        if (
+            isinstance(max_threads, str)
+            and max_threads.isascii()
+            and max_threads.isdecimal()
+        ):
+            # Decimal text is compared as its integer, so "04" matches 4.
+            max_threads = int(max_threads)
+        # Other values compare by their text, so a float or bool never matches.
         if str(max_threads) != str(self.threads):
             raise ValueError(
                 f"threads={self.threads} and max_threads={max_threads} conflict: "
@@ -267,8 +276,10 @@ class AMICANative:
             for key, value in src.items():
                 merged[_ALIASES.get(key, key)] = value
                 given.add(_ALIASES.get(key, key))
-        # Checked like threads: a positive integer, or its text from a file.
-        threads = _thread_count(merged["max_threads"], "max_threads")
+        # A positive integer, or the decimal text a file gives it. The integer is
+        # written back, so input.param never carries "04".
+        threads = _thread_count(merged["max_threads"], "max_threads", allow_text=True)
+        merged["max_threads"] = threads
         if "block_size" not in given:
             # pamica's block_size counts the samples of one block; the
             # binary's counts one thread's share of it, and it runs

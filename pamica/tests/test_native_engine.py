@@ -155,7 +155,7 @@ def test_native_threads_sets_max_threads():
     assert _written_param(AMICANative(max_threads=4))["max_threads"] == "4"
 
 
-@pytest.mark.parametrize("max_threads", [4, "4"])
+@pytest.mark.parametrize("max_threads", [4, "4", "04"])
 def test_native_threads_accepts_equal_max_threads(max_threads):
     """benchmarks/reproduce_table1.py passes both, with equal values; a value
     copied from an input.param file arrives as text."""
@@ -173,27 +173,34 @@ def test_native_threads_conflicting_max_threads_raises():
         AMICANative(threads=2).fit(np.zeros((4, 100)), max_threads=4)
 
 
-@pytest.mark.parametrize("threads", [0, -1, 2.0, True, "0", "-1", "2.5", "two"])
+@pytest.mark.parametrize("threads", [0, -1, 2.0, "2", True, "0", "-1", "2.5", "two"])
 def test_native_threads_must_be_a_positive_integer(threads):
     with pytest.raises(ValueError, match="threads must be a positive integer"):
         AMICANative(threads=threads)
 
 
-@pytest.mark.parametrize("threads", [3, np.int64(3), "3"])
-def test_native_threads_accepts_integers_and_decimal_text(threads):
+@pytest.mark.parametrize("threads", [3, np.int64(3)])
+def test_native_threads_accepts_python_and_numpy_integers(threads):
     assert _written_param(AMICANative(threads=threads))["max_threads"] == "3"
 
 
-@pytest.mark.parametrize("max_threads", [0, -1])
+@pytest.mark.parametrize(
+    "max_threads", [0, -1, "0", "-1", "2.5", "two", 2.0, True, "\u0664"]
+)
 def test_native_max_threads_must_be_a_positive_integer(tmp_path, max_threads):
     """``max_threads=0`` divided by zero in the default block size, and a negative
     one passed the block-size check. The binary path does not exist, so a fit that
-    got past the check would raise ``FileNotFoundError`` instead."""
+    got past the check would raise ``FileNotFoundError`` instead. Decimal text of a
+    positive integer passes the check and is written as that integer."""
     eng = AMICANative(binary=tmp_path / "nope")
     with pytest.raises(ValueError, match="max_threads must be a positive integer"):
         eng.fit(np.zeros((4, 100)), max_threads=max_threads)
     with pytest.raises(ValueError, match="max_threads must be a positive integer"):
         eng.fit(np.zeros((4, 100)), max_threads=max_threads, block_size=8)
+    for text in ("4", "04"):
+        assert _written_param(AMICANative(), max_threads=text)["max_threads"] == "4"
+        with pytest.raises(FileNotFoundError):
+            eng.fit(np.zeros((4, 100)), max_threads=text)
 
 
 def test_native_max_threads_text_sets_the_default_block():
