@@ -16,12 +16,10 @@ pins ride here together.
 1. **do_reject agreement**: same real data, same config, ``AMICATorchNG``
    (float64) and ``AMICAMLXNG`` (float32) must make the same rejection
    decision on every sample that is not within float32 rounding of the
-   threshold. This is the load-bearing evidence for the phase's design
-   decision: MLX reads the rejection statistic FROM the LLt stash instead of
-   a second forward pass (the NumPy backend's design, pre-empting
-   AMICATorchNG's open follow-up #298) -- if that were not mathematically
-   equivalent to torch's own ``_sample_ll`` forward-pass statistic, the two
-   backends would drift apart on which samples they drop. Exact agreement of
+   threshold. Both read the rejection statistic from the LLt stash their
+   E-step filled (issue #298 for torch), so a stash that held the wrong
+   iterate's values, or mapped them to the wrong samples, on either side would
+   make the two drift apart on which samples they drop. Exact agreement of
    the whole rejected set is not a property of float32, so the check is per
    pass and explains every disagreement by the rounding measured on that
    pass (issue #333 moved the trajectories enough to flip one borderline

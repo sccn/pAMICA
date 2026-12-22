@@ -33,7 +33,7 @@ MAX_ITER = 10
 # samples and the last block is a partial one.
 BLOCK = 4096
 
-# The last ``dev`` commit whose torch backend ran ``_sample_ll``.
+# A ``dev`` commit before issue #298 whose torch backend ran ``_sample_ll``.
 PRE_CHANGE_COMMIT = "e712a015b8c17cca6f7e27059012b5cf47dcb6a7"
 
 pytestmark = pytest.mark.skipif(not DATA_FILE.exists(), reason="sample data missing")
