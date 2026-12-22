@@ -203,7 +203,7 @@ The notice covers the following files and artifacts:
 
 - The Fortran sources `pamica/amica15.f90`, `pamica/amica15_header.f90`, `pamica/amica17.f90`, `pamica/amica17_header.f90` and `pamica/funmod2.f90`.
   None of them carries a license header of its own.
-- `pamica/sample_data/amica15mac`, the reference binary compiled from that source for macOS x86_64.
+- `pamica/sample_data/amica15mac`, the reference binary compiled from the upstream `sccn/amica` source (predating the tracked `amica15.f90`'s `seed` option) for macOS x86_64.
 - `pamica/sample_data/loadmodout15.m`, the AMICA output reader from the same repository.
 - The prebuilt native AMICA binaries attached to each GitHub release, which `.github/workflows/release-binaries.yml` builds from `amica15.f90`, `amica15_header.f90` and `funmod2.f90` with the recipe in `native/`.
 
