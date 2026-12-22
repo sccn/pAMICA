@@ -60,6 +60,11 @@ Repository = "https://github.com/sccn/pAMICA"
 Documentation = "https://eeglab.org/pAMICA/"
 Changelog = "https://eeglab.org/pAMICA/changelog/"
 
+# EEGPrep's plugin manager reads this manifest without importing pamica
+# (issue #385); EEGPrep itself is not a dependency.
+[project.entry-points."eeglab.plugins"]
+pamica = "pamica:eeglab_plugin.json"
+
 [tool.setuptools]
 # List subpackages explicitly so the wheel is deterministic across platforms
 # (a bare ["pamica"] dropped torch_impl/ on some setuptools versions).
@@ -72,6 +77,7 @@ packages = ["pamica", "pamica.numpy_impl", "pamica.torch_impl", "pamica.mlx_impl
 # 13.7 MB amica15mac binary and the recorded outputs (amicaout/, pyresults/)
 # stay out of the wheel.
 [tool.setuptools.package-data]
+"pamica" = ["eeglab_plugin.json", "help/*.md"]
 "pamica.numpy_impl" = ["params.json"]
 "pamica.sample_data" = [
     "eeglab_data.fdt",
