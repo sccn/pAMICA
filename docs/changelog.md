@@ -63,7 +63,7 @@ The binary's `block_size` is per thread, and above `n_samples // max_threads` th
 `fit` now raises a `ValueError` naming the largest valid value before it starts the binary;
 it used to report a degenerate fit after the run.
 Lower `block_size` or the thread count if you see it.
-`validate_implementations.py` lowers the reference run's `block_size` to that limit with a warning,
+`python -m pamica.validate` (or `validate_implementations.py` in a source checkout) lowers the reference run's `block_size` to that limit with a warning,
 and it treats a reference run that ends with a log-likelihood of 0, a non-finite one or none as failed.
 The [validation guide](guides/validation.md#running-it-per-backend) explains how the binary's `block_size` relates to pamica's.
 
