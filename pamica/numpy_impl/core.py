@@ -92,7 +92,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
 from scipy import linalg
-from scipy.special import digamma
+from scipy.special import digamma, gamma
 from tqdm import tqdm
 
 from .. import blocktune
@@ -1129,6 +1129,23 @@ class AMICA:
                 f"data has {data.shape[0]} channels, model expects {self.data_dim_in}"
             )
 
+    def _check_model_idx(self, model_idx: int) -> None:
+        """Validate a model index against the fitted ``num_models``.
+
+        Port of ``AMICATorchNG._check_model_idx``. Rejects negatives, which Python
+        indexing would turn into a silent wrong-model result, and names an
+        out-of-range index instead of letting a raw IndexError surface.
+        """
+        if not isinstance(model_idx, (int, np.integer)):
+            raise TypeError(
+                f"model_idx must be an int, got {type(model_idx).__name__}."
+            )
+        if not 0 <= model_idx < self.num_models:
+            raise ValueError(
+                f"model_idx={model_idx} out of range for a {self.num_models}-model "
+                f"fit (valid: 0..{self.num_models - 1})."
+            )
+
     def get_sensor_mixing_matrix(self, model_idx: int = 0) -> np.ndarray:
         """Mixing matrix mapped back to input-channel space.
 
@@ -1168,6 +1185,74 @@ class AMICA:
         # data-space center c (issue #27) -- use transform() for c-corrected
         # sources. Harmless for model 0 single-model fits where c == 0.
         return self.W[:, :, 0].T
+
+    def variance_order(
+        self, model_idx: int = 0, return_svar: bool = False
+    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
+        """EEGLAB back-projected-variance component order (IC1 = highest variance).
+
+        Returns the source indices sorted by descending back-projected variance,
+        the ordering EEGLAB's ``loadmodout15.m`` applies on load (so ``order[0]``
+        is IC1). The de-sphered sensor-space mixing column ``a_i = pinv(W S)[:, i]``
+        contributes ``||a_i||^2 * sum_k alpha_ki (mu_ki^2 + r_ki / sbeta_ki^2)``
+        with ``r_ki = gamma(3/rho_ki)/gamma(1/rho_ki)`` (the source's mixture
+        variance), matching ``loadmodout15`` exactly. Non-mutating: the stored
+        parameters keep their fit order; this only reports the display order.
+        Port of ``AMICATorchNG.variance_order`` (issue #317).
+
+        Parameters
+        ----------
+        model_idx : int, default=0
+            Which model's components to order.
+        return_svar : bool, default=False
+            If True, also return the per-source variance sorted to ``order``.
+
+        Returns
+        -------
+        order : np.ndarray of int, shape (n_sources,)
+            Source indices, highest back-projected variance first.
+        svar : np.ndarray, optional
+            Present only when ``return_svar``; the sorted variances.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is unfitted, or the fit ended degenerate (issue #306).
+        TypeError
+            If ``model_idx`` is not an int.
+        ValueError
+            If ``model_idx`` is out of range for the fitted ``num_models``.
+        """
+        if (
+            self.comp_list is None
+            or self.alpha is None
+            or self.mu is None
+            or self.beta is None
+            or self.rho is None
+            or self.W is None
+            or self.sphere is None
+        ):
+            raise RuntimeError("Model has not been fitted yet; call fit() first.")
+        self._check_model_idx(model_idx)
+        self._check_usable("compute the variance order")
+        cl = self.comp_list[:, model_idx]
+        alpha = self.alpha[:, cl]
+        mu = self.mu[:, cl]
+        sbeta = self.beta[:, cl]
+        rho = self.rho[:, cl]
+        # Source mixture variance (sum over the mixture components); unused
+        # mixtures carry alpha == 0 and drop out, matching loadmodout15.
+        ratio = gamma(3.0 / rho) / gamma(1.0 / rho)
+        mix_var = (alpha * (mu**2 + ratio / sbeta**2)).sum(axis=0)
+        # De-sphered sensor-space mixing: A = pinv(W_true S), columns = maps, with
+        # W_true = W[:, :, model_idx].T the true unmixing (issue #24 convention).
+        w_true = self.W[:, :, model_idx].T
+        a_sensor = np.linalg.pinv(w_true @ self.sphere)
+        svar = mix_var * (a_sensor**2).sum(axis=0)
+        order = np.argsort(-svar)
+        if return_svar:
+            return order, svar[order]
+        return order
 
     def fit(self, data: Optional[np.ndarray] = None) -> "AMICA":
         """
