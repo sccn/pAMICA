@@ -183,6 +183,20 @@ Existing code needs no change.
 The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
 `THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
 
+**The validation guide now measures precision and implementation separately, and float32 reaches the float64 solution from the same start.**
+The earlier comparison set a float32 fit that had stopped at iteration 1735 against float64 fits of 2000 iterations, so its lower correlation mixed precision with run length (issue #209).
+On the bundled sample, with 8 to 32 channels, matched 2000-iteration fits and three seeds,
+PyTorch float32 and MLX end within 1.2e-5 of the float64 log-likelihood, and every component matches at a correlation of 0.997 or higher.
+The Fortran reference and PyTorch, both in float64 and from a shared start, end within 1.5e-5 of each other.
+The [new section](guides/validation.md#precision-and-implementation-measured-separately) gives the stop iteration and reason of every fit.
+
+**The Apple Silicon timings are re-measured at the default `block_size=8192`, and PyTorch on the Apple GPU (MPS) is now described as about level with the CPU.**
+MLX remains the fastest backend at every block size (issue #361).
+The MPS timings vary too much between runs to rank it against the CPU at the default block size,
+and two earlier MPS figures, 431 ms per iteration at `block_size=512` and 13.5 ms with a single block, did not reproduce.
+Tables that need an RTX 4090 or the external 70-channel recording keep their earlier figures, each with its commit and host.
+The guide also reports the bundled Table 1 runs with the reference seeded (issue #360); they lead to the same conclusions as the clock-seeded ones.
+
 ## 0.4.0 - 2026-09-24
 
 MLX becomes a first-class backend, reachable through every wrapper feature (epic #324, completing the raw backend of epic #278),
