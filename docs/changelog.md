@@ -122,8 +122,8 @@ In a source checkout, `validate_implementations.py` still works with the same op
 ### EEGPrep plugin
 
 **EEGPrep's plugin manager now finds an installed pamica, which adds `pop_runamica` to EEGPrep (issue #385).**
-The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary on the PyTorch or MLX backend
-and returns a copy with the ICA fields filled, components in EEGLAB's variance order,
+The function decomposes a continuous or epoched EEGLAB-style `EEG` dictionary with Adaptive Mixture Independent Component Analysis (AMICA) on the PyTorch or MLX backend,
+and returns a copy with the Independent Component Analysis (ICA) fields filled, components in EEGLAB's variance order,
 and the fit record with every model's parameters in `EEG["etc"]["amica"]`.
 `icaact` is left empty for EEGPrep's `eeg_checkset`, which computes it and scales the components.
 In EEGPrep it is **Tools > Decompose data by AMICA (pAMICA)**; in a script, import it from `pamica.eegprep_plugin`.
@@ -153,7 +153,7 @@ to repeat its original search, construct a new model with `restart_seeds` set to
 
 ### Documentation
 
-**The Berkeley Software Distribution (BSD) 2-Clause notice for the Adaptive Mixture Independent Component Analysis (AMICA) reference code is now reproduced where its sources and release binaries are documented.**
+**The Berkeley Software Distribution (BSD) 2-Clause notice for the AMICA reference code is now reproduced where its sources and release binaries are documented.**
 The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
 `THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
 
