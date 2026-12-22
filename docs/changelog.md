@@ -56,6 +56,17 @@ The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pami
 To keep a comparison on one binary across releases, pin `version`.
 A `latest/` directory left by an earlier version is used only when no tagged binary is cached and either that fallback or `download=False` applies, and can be deleted.
 
+### Validation harness and sample data
+
+**An installed pamica can now run the validation harness, with `python -m pamica.validate`, on a sample EEG recording that ships with the package (issue #363).**
+Both were in the source repository only.
+The wheel now carries the EEGLAB sample recording (32 channels, 30504 samples) and its parameter files,
+which makes it about 3.9 MB; `importlib.resources.files("pamica.sample_data")` locates them.
+The 13.7 MB `amica15mac` binary stays in the repository,
+so an installed harness uses the native engine (`PAMICA_NATIVE_BINARY`, or the release binary it downloads) or the binary named by `--fortran-binary`,
+and it skips the comparison with a warning when it finds neither.
+In a source checkout, `validate_implementations.py` still works with the same options and imports.
+
 ### Persistence and exports
 
 **Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**

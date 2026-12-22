@@ -74,6 +74,35 @@ print("final log-likelihood:", amica.final_ll_)
     parameters `final_ll_` was computed from, while one that runs to `max_iter`
     takes one more update after its last likelihood.
 
+## Sample data and the validation harness
+
+Versions after 0.4.0 install a real EEG recording (32 channels, 30504 samples, about 4 MB) with the package.
+Load it to try pamica without data of your own:
+
+```python
+from importlib.resources import files
+
+import numpy as np
+from pamica import AMICA
+
+sample = files("pamica.sample_data") / "eeglab_data.fdt"
+X = np.frombuffer(sample.read_bytes(), dtype="<f4").reshape(32, -1, order="F")
+
+amica = AMICA().fit(X, max_iter=100, seed=42)
+```
+
+The same install can check pamica against the Fortran reference on that recording:
+
+```bash
+uv run python -m pamica.validate                # PyTorch backend against the reference
+uv run python -m pamica.validate --backend all  # PyTorch, NumPy and MLX
+```
+
+It downloads the reference binary for your platform on the first run
+and writes its reports to `validation_output/` in the current directory;
+`--skip-fortran` runs the pamica backends alone.
+The [validation guide](guides/validation.md#the-validation-harness) explains the options and the expected results.
+
 ## Choosing a device and precision
 
 `AMICA` auto-selects a device.
