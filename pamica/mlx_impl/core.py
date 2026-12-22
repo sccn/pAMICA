@@ -384,20 +384,28 @@ def _saved_nd_histories(
     """The saved gradient-norm histories, or a ``ValueError`` naming the bad one.
 
     Additive (issue #314): a payload written before it has neither key and loads
-    with empty histories. One key without the other, or sizes that disagree,
-    means a corrupted payload.
+    with empty histories. One key without the other, a value of the wrong type,
+    or sizes that disagree, means a corrupted payload.
     """
     if "nd_history" not in extra and "component_nd_history" not in extra:
         return [], []
     try:
-        scalar = [float(v) for v in extra["nd_history"]]
+        saved = extra["nd_history"]
+        # Checked rather than left to float(), which accepts bools and the
+        # characters of a string such as "12".
+        if not isinstance(saved, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in saved
+        ):
+            raise TypeError("'nd_history' must be a list of numbers")
+        scalar = [float(v) for v in saved]
         rows = np.array(extra["component_nd_history"], dtype=np.float64)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(
             f"malformed {owner} state: extra fields 'nd_history' and "
             f"'component_nd_history' must be numeric and saved together ({exc!r})"
         ) from exc
-    if rows.size == 0 and not scalar:
+    # An empty history saved as nested lists (MLX) has lost its column count.
+    if not scalar and rows.shape == (0,):
         return [], []
     if rows.shape != (len(scalar), n_comps):
         raise ValueError(

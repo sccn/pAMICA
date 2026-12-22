@@ -7,8 +7,9 @@ The reference keeps the squared norm of each component's step direction in
 ``nd_history``, and the ``AMICA`` wrapper mirrors them.
 
 Every claim is observed on real fits of the bundled sample EEG, with no mocks
-(``.rules/testing.md``); the one instrumentation is a call-recording spy that
-calls straight through. Cross-backend by design (``.rules/backend_parity.md``):
+(``.rules/testing.md``); the only instrumentation is a call-recording spy that
+calls straight through and the error-injection subclasses of
+``test_nonfinite_stops.py``. Cross-backend by design (``.rules/backend_parity.md``):
 PyTorch and NumPy always run; MLX skips per test, never the module. The opt-in
 test at the end (``AMICA_RUN_FORTRAN=1``) compares with the reference binary's
 own ``nd`` file.
@@ -27,6 +28,7 @@ import torch
 
 from pamica import AMICA
 from pamica.tests.pre_change import load_pre_change_package
+from pamica.tests.test_nonfinite_stops import _fit as _fit_with_injected_nan
 from pamica.torch_impl.core import AMICATorchNG
 from pamica.torch_impl.utils import load_eeglab_data
 
@@ -225,14 +227,38 @@ def test_empty_before_a_fit(backend):
     assert model.component_nd_history.shape[0] == 0
 
 
-@pytest.mark.parametrize("backend", WRAPPER_BACKENDS)
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_refit_starts_a_new_history(X, backend):
-    model = _model(backend)
+    """NumPy starts afresh only when given its restart seeds (issue #312); its
+    plain refit is the next test."""
+    cfg: Dict[str, Any] = {"restart_seeds": [SEED]} if backend == "numpy" else {}
+    model = _model(backend, max_iter=3, **cfg)
     _run(model, backend, X, max_iter=3)
     first = model.component_nd_history
+    assert first.shape == (3, NW)
+    if backend == "numpy":
+        model.max_iter = 2  # its fit() takes no iteration count
     _run(model, backend, X, max_iter=2)
     assert len(model.nd_history) == 2
     np.testing.assert_array_equal(model.component_nd_history, first[:2])
+
+
+def test_a_plain_numpy_refit_extends_every_history_together(X):
+    """A NumPy refit continues the previous fit and appends to its histories
+    (``docs/guides/amica-differences.md``, issue #312), so the component rows
+    must stay aligned with ``ll`` and ``nd``."""
+    model = _model("numpy", max_iter=3)
+    model.fit(X)
+    first = model.component_nd_history
+    model.fit(X)
+    assert len(model.ll) == len(model.nd_history) == 6
+    assert model.component_nd_history.shape == (6, NW)
+    np.testing.assert_array_equal(model.component_nd_history[:3], first)
+    np.testing.assert_allclose(
+        _rms(model.component_nd_history, np.ones(NW, dtype=bool)),
+        model.nd_history,
+        rtol=1e-14,
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -297,6 +323,46 @@ def test_malformed_saved_histories_are_named(fitted, backend):
         type(model).from_state_dict(state)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["1" * MAX_ITER, {0: 1.0}, None, [True] * MAX_ITER, ["1"] * MAX_ITER],
+    ids=["string", "dict", "none", "bool-items", "string-items"],
+)
+@pytest.mark.parametrize("backend", WRAPPER_BACKENDS)
+def test_saved_nd_history_must_be_a_list_of_numbers(fitted, backend, bad):
+    """The strings and the bools have the right length, so only the type check
+    can refuse them."""
+    model = fitted(backend)
+    state = model.state_dict()
+    state["extra"]["nd_history"] = bad
+    with pytest.raises(ValueError, match="'nd_history' must be a list of numbers"):
+        type(model).from_state_dict(state)
+
+
+@pytest.mark.parametrize("shape", [(0, 99), (2, 0), (0, 3, 5)])
+@pytest.mark.parametrize("backend", WRAPPER_BACKENDS)
+def test_malformed_empty_component_history_is_named(fitted, backend, shape):
+    model = fitted(backend)
+    state = model.state_dict()
+    state["extra"]["nd_history"] = []
+    state["extra"]["component_nd_history"] = np.empty(shape)
+    with pytest.raises(ValueError, match="'component_nd_history' has shape"):
+        type(model).from_state_dict(state)
+
+
+@pytest.mark.parametrize("empty", [[], np.empty((0, NW))], ids=["list", "array"])
+@pytest.mark.parametrize("backend", WRAPPER_BACKENDS)
+def test_empty_saved_histories_load(fitted, backend, empty):
+    """Both forms an empty history is saved in: MLX nested lists, torch array."""
+    model = fitted(backend)
+    state = model.state_dict()
+    state["extra"]["nd_history"] = []
+    state["extra"]["component_nd_history"] = empty
+    loaded = type(model).from_state_dict(state)
+    assert loaded.nd_history == []
+    assert loaded.component_nd_history.shape == (0, NW)
+
+
 # --- the AMICA wrapper --------------------------------------------------------
 def _wrapper(backend: str) -> AMICA:
     if backend == "mlx":
@@ -337,6 +403,29 @@ def test_wrapper_histories_are_none_after_a_degenerate_fit(X, backend):
     bad[0, 0] = np.nan
     model.fit(bad, max_iter=2, seed=SEED, **_CFG)
     assert model.converged_ is False
+    assert model.nd_history_ is None and model.component_nd_history_ is None
+
+
+@pytest.mark.parametrize("backend", WRAPPER_BACKENDS)
+def test_wrapper_hides_the_histories_a_degenerate_backend_recorded(
+    X, backend, tmp_path
+):
+    """The NaN data above stops a fit before it records a norm. A non-finite
+    direction stops it after, so here the backend has a history, kept on
+    ``model_`` for debugging, and only the degenerate stop hides it."""
+    model = _wrapper(backend)
+    model.fit(X, max_iter=2, seed=SEED, **_CFG)
+    assert model.nd_history_ is not None
+
+    degenerate = _fit_with_injected_nan(
+        backend, X, "dAk", at=2, max_iter=4, tmp_path=tmp_path
+    )
+    assert degenerate.stop_reason == "nan_direction"
+    model.model_ = degenerate
+    model._mirror_backend()
+    assert model.converged_ is False
+    assert len(degenerate.nd_history) == 3
+    assert degenerate.component_nd_history.shape == (3, NW)
     assert model.nd_history_ is None and model.component_nd_history_ is None
 
 
