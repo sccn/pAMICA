@@ -11,6 +11,7 @@ import http.server
 import io
 import logging
 import os
+import socket
 import threading
 import urllib.response
 from email.message import Message
@@ -31,6 +32,8 @@ class GitHubLike:
         self.root = root
         self.latest: str | None = None
         self.requests: list[str] = []
+        self.stall_downloads = False
+        self._stopped = threading.Event()
         site = self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -47,6 +50,13 @@ class GitHubLike:
                     self.send_header("Location", f"{prefix}/releases{page}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                    return None
+                if site.stall_downloads and tail.startswith("download/"):
+                    # Promise a body, then send none of it.
+                    self.send_response(200)
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    site._stopped.wait(timeout=30)
                     return None
                 return super().send_head()
 
@@ -73,6 +83,7 @@ class GitHubLike:
         self.latest = tag
 
     def stop(self):
+        self._stopped.set()
         if self._thread.is_alive():
             self._server.shutdown()
             self._server.server_close()
@@ -142,19 +153,14 @@ def test_resolver_latest_tag_rejects_an_unusable_tag(tag):
         resolver.resolve_latest_tag(opener)
 
 
-def test_resolver_latest_tag_lookup_times_out():
+def test_resolver_latest_tag_lookup_times_out(monkeypatch):
     """A server that accepts the connection and never answers must not hang."""
-    import socket
-    import urllib.request
-
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     with socket.create_server(("127.0.0.1", 0)) as silent:
         url = f"http://127.0.0.1:{silent.getsockname()[1]}"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with pytest.raises(OSError):
-            resolver.resolve_latest_tag(
-                lambda request, timeout: opener.open(url, timeout=timeout),
-                timeout=0.2,
-            )
+        monkeypatch.setattr(resolver, "_GITHUB", url)
+        with pytest.raises(TimeoutError):
+            resolver.resolve_latest_tag(timeout=0.2)
 
 
 # --------------------------------------------------------------------------
@@ -220,6 +226,18 @@ def test_resolver_offline_with_an_empty_cache_raises(github):
     github.stop()
     with pytest.raises(RuntimeError, match="PAMICA_NATIVE_BINARY"):
         resolver.resolve()
+
+
+def test_resolver_falls_back_when_the_download_stalls(
+    github, cache, caplog, monkeypatch
+):
+    monkeypatch.setattr(resolver, "_STALL_TIMEOUT", 0.2)
+    cached = _put(cache, "v0.4.0")
+    github.publish("v0.5.0", b"new release")
+    github.stall_downloads = True
+    assert resolver.resolve() == cached
+    (message,) = _warnings(caplog)
+    assert "download the latest release v0.5.0" in message and "timed out" in message
 
 
 def test_resolver_falls_back_when_the_cache_cannot_be_written(github, cache, caplog):

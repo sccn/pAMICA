@@ -57,7 +57,7 @@ The engine downloads each release's binary for the host once and caches it under
   every call looks up the newest release tag on GitHub, with a 5-second timeout, and downloads that release's binary if it is not cached yet.
 - **A pinned `version`, such as `"v0.3.3"`, stays on that release:**
   once its binary is cached, it needs no network.
-- **Fallback:** if the lookup or the download fails, or the cache directory cannot be written,
+- **Fallback:** if the lookup or the download fails (a download that receives no data for 30 seconds counts as failed), or the cache directory cannot be written,
   `"latest"` uses the newest cached release and logs a warning with the reason, the tag and the path.
   A shared read-only cache therefore keeps working when a new release is published.
   A binary under `latest/`, where pamica 0.4.0 and earlier cached the default, has no recorded release,

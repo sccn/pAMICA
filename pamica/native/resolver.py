@@ -41,6 +41,7 @@ _TAG_ALIAS = {"windows-arm64": "windows-x64"}
 
 _LATEST = "latest"
 _LATEST_TIMEOUT = 5.0  # seconds, for the latest-release lookup
+_STALL_TIMEOUT = 30.0  # seconds a download may go without receiving any data
 
 # What makes "latest" fall back to a cached release. OSError covers URLError,
 # HTTPError and timeouts; HTTPException covers a malformed or truncated response.
@@ -118,7 +119,9 @@ def verify_checksum(binary: Path, sha256_file: Path) -> None:
 
 
 def _download(url: str, dest: Path) -> None:
-    with urllib.request.urlopen(url) as r:  # noqa: S310 (fixed github.com host)
+    # The timeout bounds each socket operation, not the transfer: a slow download
+    # completes, and a stalled one raises instead of hanging.
+    with urllib.request.urlopen(url, timeout=_STALL_TIMEOUT) as r:  # noqa: S310 (fixed github.com host)
         dest.write_bytes(r.read())
 
 
