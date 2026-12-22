@@ -25,8 +25,8 @@ Throughout, IC abbreviates independent component and LL log-likelihood.
 | Every backend against the reference (harness defaults, bundled) | `validate_implementations.py --backend all`: PyTorch, NumPy and MLX each vs Fortran | from independent starts: LL within 2.8e-4 (the reference's own seed-to-seed standard deviation is 2.6e-4), correlation 0.9991, Amari distance 0.004, for all three; from a shared start: LL within 1.6e-6, correlation 0.99999993 ([per-backend rows](#parity-rows-per-backend)) |
 | Multi-model solution | distributional similarity over 20-run ensembles | between-implementation correlation within 0.006 of Fortran's own run-to-run agreement (one-sided permutation $p = 0.88$; Amari distance $p = 0.051$); final log-likelihood $-3.3541$ against $-3.3543$ (KS $p = 0.83$) |
 | Device invariance | same independent components across CPU/CUDA/MPS/MLX, float32/float64, Linux/macOS | mean correlation 1.000 across all eight torch/MLX combinations (70 channels, measured before epic #324) |
-| Precision alone | float32 vs float64 from the same start, matched iterations, $k$ from 10 to 477 | log-likelihood within 1.2e-5, lowest matched component 0.997 (PyTorch on the CPU and MLX, three seeds) ([details](#precision-and-implementation-measured-separately)) |
-| Implementation alone | Fortran vs PyTorch, both float64, from a shared start, matched iterations, $k$ from 10 to 477 | log-likelihood within 1.5e-5, lowest matched component 0.99998 (three seeds) ([details](#precision-and-implementation-measured-separately)) |
+| Precision alone | float32 vs float64 from the same start, Newton off, 2000 matched iterations, $k$ from 10 to 477 | log-likelihood within 1.2e-5, lowest matched component 0.997 (PyTorch on the CPU and MLX, three seeds); with Newton on, at $k\approx30$, within 1.5e-5 and 0.9949 ([details](#precision-and-implementation-measured-separately)) |
+| Implementation alone | Fortran vs PyTorch, both float64, from a shared start, Newton off, 2000 matched iterations, $k$ from 10 to 477 | log-likelihood within 1.5e-5, lowest matched component 0.99998 (three seeds); with Newton on, at $k\approx30$, within 2.6e-6 and 0.99983 ([details](#precision-and-implementation-measured-separately)) |
 | Cross-backend log-likelihood | same settings and start, 25 iterations, every backend | agree to 1e-5 at 32 and 48 channels; at 70 channels ($k\approx6$) within 1.1e-3, the size of a round-off perturbation's effect ([details](#cross-backend-log-likelihood-agreement-single-model)) |
 | EEGLAB output | `write_amica_output` round-trip through `loadmodout15` | single-model bytes are an exact serialization; loads with correct layout |
 | Degenerate fits | non-finite log-likelihood, update direction or parameters | refused, never returned as NaN sources |
@@ -732,7 +732,7 @@ Full usage is in the [EEGLAB interoperability guide](eeglab.md); tests are in `p
 
 Two sets of measurements follow.
 The bundled sample was re-measured with the current code on an Apple M4 Pro.
-The external 70-channel recording and the RTX 4090 were not available for that, so those tables keep their original figures, each with its commit and host.
+The external 70-channel recording and the RTX 4090 were not available for that, so those tables keep their original figures, each with its commit or date, and host.
 All of them use `n_mix=3`, `pdftype=0`, seed 42 and Newton off, and warm every backend up before timing it.
 
 ### Bundled sample: every Apple Silicon backend
@@ -788,7 +788,7 @@ At 8192 a round takes either 20 to 25 ms or 28 to 41 ms, and with a single block
 We have not determined what selects the speed.
 Counting every interleaved round (41 per block size, over three versions of the package),
 MPS was slower than PyTorch float32 on the CPU in 32 at 8192 and in 32 with a single block.
-At 512 its rounds span 184 to 308 ms, and the two sweeps above measured 137 and 298 ms.
+At 512 its rounds span 183 to 308 ms, and the two sweeps above measured 136 and 298 ms.
 So at the default block size expect MPS to be slower than the CPU most of the time, and use MLX when speed matters.
 
 This table replaces the measurement of 2026-08-23 (issue #216, commit df6b3ad), which the paper quotes:
@@ -954,6 +954,7 @@ Which of them actually ends a fit:
   So a fit at the default `max_iter=100` is iteration-limited on every pamica backend: raise `max_iter` for a longer fit.
 - **`min_dll` needs gains below `1e-9` on six iterations in a row,** which this sample does not reach soon:
   after 6000 iterations the float64 log-likelihood still gains 5e-9 to 4e-8 per iteration ($k$ from 10 to 477, Newton off).
+  Those last gains were read from the full run trajectories; `controlled_fits.json` (in `.context/issue-361/raw/`) stores each fit's final log-likelihood, without the per-iteration values.
   A smaller problem can meet it; a one-component Newton fit of 4096 frames stops on it after a few hundred iterations.
   To let the likelihood decide, raise `min_dll` as well as `max_iter`.
 - **A float32 fit** resolves the log-likelihood to about 2.4e-7, so it measures `min_dll` over many iterations

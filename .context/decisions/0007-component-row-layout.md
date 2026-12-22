@@ -62,7 +62,7 @@ and refuses an `A` that does not invert the `W` beside it (a multi-model directo
   (after 3 iterations, worst of `doscaling` on and off: `A` 1.5e-12, `mu` 3.7e-9, `sbeta` 1.8e-11, log-likelihood 4.7e-14, at the no-merge noise floor),
   where the column semantics was off by 0.21 in `A` and 4.3e-4 in log-likelihood (worst of the same two).
   End to end (2 models, seed 42, Newton on, 300 iterations, `comp_thresh=0.95`), the scan at iteration 100 merges one true pair (map |cos| 0.970) and the later scans merge nothing,
-  so the fit keeps 63 of 64 components at log-likelihood -3.3410 (-3.3393 with sharing off).
+  so the fit keeps 63 of 64 components at log-likelihood -3.3410 (-3.3394 with sharing off).
   When this change landed, before the rest of epic #324 changed the fit, the same recipe merged three true pairs (map |cos| 0.956-0.971),
   where the column metric merged pairs whose maps had |cos| 0.06, 0.35 and 0.55.
 - Merging is earlier and more complete when the models are still similar:

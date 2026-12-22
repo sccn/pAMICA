@@ -185,16 +185,17 @@ The Fortran reference sources in `pamica/` and the native binaries derive from t
 
 **The validation guide now measures precision and implementation separately, and float32 reaches the float64 solution from the same start.**
 The earlier comparison set a float32 fit that had stopped at iteration 1735 against float64 fits of 2000 iterations, so its lower correlation mixed precision with run length (issue #209).
-On the bundled sample, with 8 to 32 channels, matched 2000-iteration fits and three seeds,
+On the bundled sample, with Newton off, 8 to 32 channels, 2000 matched iterations and three seeds,
 PyTorch float32 and MLX end within 1.2e-5 of the float64 log-likelihood, and every component matches at a correlation of 0.997 or higher.
-The Fortran reference and PyTorch, both in float64 and from a shared start, end within 1.5e-5 of each other.
+The Fortran reference and PyTorch, both in float64 and from a shared start, end within 1.5e-5 of each other, with a lowest component correlation of 0.99998.
+With Newton on, at 32 channels, the largest float32 gap is 1.5e-5 and the lowest component correlation 0.9949.
 The [new section](guides/validation.md#precision-and-implementation-measured-separately) gives the stop iteration and reason of every fit.
 
 **The Apple Silicon timings are re-measured at the default `block_size=8192`, where MLX is 1.5 to 2.9 times faster than PyTorch float32 on the CPU.**
 MLX remains the fastest backend at every block size (issue #361).
-PyTorch on the Apple GPU (MPS) runs at two speeds and is slower than the CPU most of the time at the default block size.
-Its earlier figure of 431 ms per iteration at `block_size=512` did not reproduce (137 to 308 ms now).
-Tables that need an RTX 4090 or the external 70-channel recording keep their earlier figures, each with its commit and host.
+PyTorch on the Apple GPU, through Metal Performance Shaders (MPS), runs at two speeds and is slower than the CPU most of the time at the default block size.
+Its earlier figure of 431 ms per iteration at `block_size=512` did not reproduce (136 to 308 ms now).
+Tables that need an RTX 4090 or the external 70-channel recording keep their earlier figures, each with its commit or date, and host.
 The guide also reports the bundled Table 1 runs with the reference seeded (issue #360); they lead to the same conclusions as the clock-seeded ones.
 
 ## 0.4.0 - 2026-09-24

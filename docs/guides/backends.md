@@ -137,8 +137,9 @@ With the PyTorch backend, `AMICA(device=...)` accepts `"cuda"`, `"cpu"`, `"mps"`
   large-scale runs where exact reference parity is not required.
 
 From the same start and for the same number of iterations, the two precisions reach the same solution.
-On the bundled sample, with 8 to 32 channels, 2000 iterations and three seeds,
+On the bundled sample, with Newton off, 8 to 32 channels, 2000 matched iterations and three seeds,
 PyTorch float32 and MLX end within 1.2e-5 of the float64 log-likelihood, and every component matches at a correlation of 0.997 or higher.
+With Newton on, at 32 channels, the largest log-likelihood gap is 1.5e-5 and the lowest component correlation 0.9949.
 That is far closer than two float64 fits from different seeds come to each other
 ([the controlled contrasts](validation.md#precision-and-implementation-measured-separately)).
 
@@ -158,7 +159,7 @@ to stop it once the likelihood is flat to float32 precision, pass a larger `min_
   On the bundled sample at the default `block_size=8192` it takes 5 to 14 ms/iteration from 8 to 32 channels,
   against 14 to 22 ms for PyTorch float32 on the CPU and 16 to 28 ms for float64.
   **PyTorch-MPS** runs at two speeds there, 20 to 25 or 28 to 41 ms at 32 channels, and is slower than the CPU most of the time;
-  at `block_size=512` it took 137 to 308 ms, against 140 to 157 ms on the CPU,
+  at `block_size=512` it took 136 to 308 ms, against 140 to 157 ms on the CPU,
   so prefer MLX over `device="mps"`.
   See [the bundled-sample timings](validation.md#bundled-sample-every-apple-silicon-backend) and [Block-size sensitivity](validation.md#block-size-sensitivity).
 - On **NVIDIA**, CUDA float64 is the bit-safe path (~4.5x over a 16-thread CPU, warmed).

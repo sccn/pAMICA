@@ -31,7 +31,7 @@ The results are written up in `docs/guides/validation.md`; its tables come from 
 
 ## Not re-measured here
 
-These need an RTX 4090 or the 70-channel ds002718 recording, and keep their original figures with their commit and host in the guide:
+These need an RTX 4090 or the 70-channel ds002718 recording, and keep their original figures with their commit or date, and host, in the guide:
 the cross-platform matrix (#87), the frame and channel sweeps (#87, #90), the CUDA and 70-channel timings (#77, #86),
 the external tier of Table 1 and the 70-channel Newton runs (#351).
 `.context/issue-209/precision_experiment.py` takes `--device cuda` and `--data` for a repeat there.
