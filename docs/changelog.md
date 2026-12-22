@@ -27,6 +27,17 @@ The 0.4.0 assets stay as published, so this fix reaches users with the next rele
 **If you ran `AMICANative` with 0.4.0 on a host with glibc 2.28, delete the cached binary after upgrading** (`~/.cache/pamica/bin/latest/`, or the directory `PAMICA_NATIVE_CACHE` names).
 A cached binary is used without being checked again, so the unusable one would otherwise be picked up again.
 
+### Persistence and exports
+
+**Refitting a reloaded multi-restart model searches its original seeds again, on the PyTorch and MLX backends.**
+With `n_restarts > 1` and no explicit `restart_seeds`, a save stored the winning restart's seed as the configured `seed`,
+so `fit` on the reloaded backend model searched `winner, winner + 1, ...` where the original search was `seed, seed + 1, ...` (issue #307).
+`state_dict()` now stores the constructor's seed as `config["seed"]` and the winning restart's as `extra["winner_seed"]`.
+A loaded model still reports the winning seed as its `seed` attribute, as it does after `fit`.
+Fitted parameters and `transform` output of saved models were never affected.
+A file saved by an earlier version still loads, with the shifted range;
+to repeat its original search, construct a new model with `restart_seeds` set to the loaded model's `restart_seeds_`.
+
 ### Documentation
 
 **The Berkeley Software Distribution (BSD) 2-Clause notice for the Adaptive Mixture Independent Component Analysis (AMICA) reference code is now reproduced where its sources and release binaries are documented.**

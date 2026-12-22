@@ -943,7 +943,11 @@ class AMICATorchNG:
         self.pcakeep = pcakeep
         self.pcadb = pcadb
 
+        # The seed the current parameters came from: the constructor's until a
+        # fit, then the winning restart's. _init_seed keeps the constructor's,
+        # which state_dict() persists as the configuration (issue #307).
         self.seed = seed
+        self._init_seed = seed
 
         # Best-of-N restarts (issue #198), a pamica extension: Fortran has no
         # search over seeds. Resolved here so a bad configuration fails before
@@ -4169,13 +4173,15 @@ class AMICATorchNG:
             "pcadb": None if self.pcadb is None else float(self.pcadb),
             "mineig": self.mineig,
             "mineig_rel": self.mineig_rel,
-            "seed": self.seed,
+            # The constructor's seed, from which a reload derives the restart
+            # seeds; the winning restart's is ``winner_seed`` in ``extra``
+            # (issue #307). Plain int for the same reason as pcakeep above.
+            "seed": None if self._init_seed is None else int(self._init_seed),
             # Best-of-N restarts (issue #198). Like keep_best, this only affects
             # a re-fit, but it is persisted so a reloaded model reconstructs its
             # exact configuration; the restart the fit actually kept is in
-            # ``extra`` below. self.seed is the winner's seed, and
-            # restart_seeds is the constructor's list, so a reload re-runs the
-            # same search rather than re-deriving seeds from the winner.
+            # ``extra`` below. seed and restart_seeds are the constructor's, so
+            # a reload re-runs the same search.
             "n_restarts": self.n_restarts,
             "restart_seeds": self.restart_seeds,
             # Store dtype by name (e.g. "float64") to keep the payload
@@ -4214,6 +4220,9 @@ class AMICATorchNG:
             "restart_seeds_": list(self.restart_seeds_),
             "restart_lls_": [float(v) for v in self.restart_lls_],
             "restart_stop_reasons_": list(self.restart_stop_reasons_),
+            # The seed the persisted parameters came from (self.seed after a
+            # fit); config["seed"] is the constructor's (issue #307).
+            "winner_seed": None if self.seed is None else int(self.seed),
         }
         return {
             "format_version": self._STATE_FORMAT_VERSION,
@@ -4345,3 +4354,8 @@ class AMICATorchNG:
         self.restart_seeds_ = list(extra.get("restart_seeds_", []))
         self.restart_lls_ = list(extra.get("restart_lls_", []))
         self.restart_stop_reasons_ = list(extra.get("restart_stop_reasons_", []))
+        # Additive (issue #307): a payload without this key stored the winner's
+        # seed as config["seed"], which the constructor already put in
+        # self.seed. Only self.seed is set, so a refit still derives its restart
+        # seeds from the constructor's.
+        self.seed = extra.get("winner_seed", self.seed)
