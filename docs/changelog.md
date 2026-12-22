@@ -56,6 +56,19 @@ The tag and SHA-256 of the binary in use are logged at `INFO` level by the `pami
 To keep a comparison on one binary across releases, pin `version`.
 A `latest/` directory left by an earlier version is used only when no tagged binary is cached and either that fallback or `download=False` applies, and can be deleted.
 
+### Best-of-N restarts
+
+**A restart whose outlier rejection leaves no samples no longer aborts the whole `n_restarts` search.**
+Which samples a rejection pass drops depends on the restart's trajectory, so another seed can survive the same settings,
+yet the `ValueError` from one restart discarded the restarts that had already finished (issue #319).
+On all three array backends, that restart is now recorded in `restart_stop_reasons_` as `"rejection_exhausted"` with a NaN log-likelihood,
+a warning gives its seed and the cause, and the search continues with the next seed.
+If every restart fails, `fit` returns a degenerate model that refuses to transform or save, as it does for other degenerate fits.
+A single fit (`n_restarts=1`) still raises.
+The error is now `pamica.restarts.RejectionExhaustedError`, a subclass of `ValueError`, so existing handlers keep working,
+and the instance is left marked degenerate where it used to report a healthy stop.
+Other `ValueError`s, such as a wrong data shape, still end the search.
+
 ### Performance
 
 **Outlier rejection on the PyTorch backend no longer scores the data a second time.**
