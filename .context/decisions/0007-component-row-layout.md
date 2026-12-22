@@ -61,11 +61,13 @@ and refuses an `A` that does not invert the `W` beside it (a multi-model directo
   From a merged `load_comp_list` state the PyTorch and NumPy updates match the native binary to float64 round-off
   (after 3 iterations, worst of `doscaling` on and off: `A` 1.5e-12, `mu` 3.7e-9, `sbeta` 1.8e-11, log-likelihood 4.7e-14, at the no-merge noise floor),
   where the column semantics was off by 0.21 in `A` and 4.3e-4 in log-likelihood (worst of the same two).
-  End to end (2 models, 300 iterations, `comp_thresh=0.95`), the scan now merges three true pairs (map |cos| 0.956-0.971)
+  End to end (2 models, seed 42, Newton on, 300 iterations, `comp_thresh=0.95`), the scan at iteration 100 merges one true pair (map |cos| 0.970) and the later scans merge nothing,
+  so the fit keeps 63 of 64 components at log-likelihood -3.3410 (-3.3393 with sharing off).
+  When this change landed, before the rest of epic #324 changed the fit, the same recipe merged three true pairs (map |cos| 0.956-0.971),
   where the column metric merged pairs whose maps had |cos| 0.06, 0.35 and 0.55.
 - Merging is earlier and more complete when the models are still similar:
   both models start near the identity, so a scan in the first iterations now merges most components
-  (it compares their true maps; on the sample with seed 42, 32 of 32 at iteration 8 with `comp_thresh=0.95`, 24 with 0.99),
+  (it compares their true maps; on the sample with seed 42, 30 of 32 at iteration 8 with `comp_thresh=0.95` and 17 with 0.99; 32 and 24 when this change landed),
   and a model that loses its responsibility can collapse.
   The reference behaves the same way: its similarity on its own early state merges exactly the pairs pamica's does,
   and its update from the same merged states loses the second model's responsibility in step with pamica's, to NaN where pamica's goes non-finite.
@@ -90,5 +92,7 @@ and refuses an `A` that does not invert the `W` beside it (a multi-model directo
 - amica15.f90:1749-1761 (`dAk/zeta` over `comp_list`), :1843-1851 (`doscaling` over components),
   :1916-1963 (`identify_shared_comps`), :825-846 (`load_comp_list`, which reads the file named `c`).
 - Issues #334 (this change), #24 (the storage convention), #333 and ADR 0006 (`doscaling`), #341 (initial `A`), epic #324.
+- The end-to-end and early-scan figures were re-measured after epic #324 at 4d69a98 (issue #361):
+  `.context/issue-361/raw/share_comps_counts.json`, from `.context/issue-351/share_comps_counts.py`.
 - `pamica/tests/test_component_rows.py` (byte identity, semantics, export, the gated merged-state oracle),
   `pamica/tests/test_component_rows_persistence.py` (round trips, conversion, refusal).
