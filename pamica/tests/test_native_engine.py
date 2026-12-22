@@ -314,12 +314,18 @@ def test_native_engine_param_aliases_and_multimodel(real_data):
 def test_native_engine_degenerate_fit_raises_clearly(real_data):
     # A run that ends with non-finite weights must be reported as a degenerate
     # fit, not let loadmodout's pinv raise an opaque SVD error (cf. the #50
-    # degenerate-fit contract). Two threads of 2048 samples each on 2048 samples
-    # produce one: the binary runs 2048 // (max_threads * block_size) = 0 blocks
-    # and writes NaN weights (issue #292). The engine's own default block leaves
-    # it a block (issue #354), so this test pins the value that fails.
+    # degenerate-fit contract). fit() rejects a block_size that leaves the binary
+    # no block (issue #292), so this run gets there through the binary's own
+    # block-size search: its one candidate, 2048 samples for each of two threads,
+    # leaves 2048 // (2 * 2048) = 0 blocks and NaN weights.
     eng = AMICANative(
-        binary=_BINARY, n_models=2, max_iter=3, threads=2, block_size=2048
+        binary=_BINARY,
+        n_models=2,
+        max_iter=3,
+        threads=2,
+        do_opt_block=1,
+        blk_min=2048,
+        blk_max=2048,
     )
     with pytest.raises(RuntimeError, match="degenerate"):
         eng.fit(real_data[:, :2048])
