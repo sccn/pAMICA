@@ -52,7 +52,27 @@ runner (inside a container for Linux), and attaches the checksummed binaries to 
 | linux-x64 | ubuntu-latest, in a `rockylinux:8` container | static OpenBLAS | static Fortran and OpenMP runtimes, dynamic glibc (floor 2.28) |
 | linux-arm64 | ubuntu-24.04-arm, in a `rockylinux:8` container | static OpenBLAS | as above |
 | windows-x64 | windows-latest (MSYS2 MINGW64) | static OpenBLAS | `-static` (no MSYS2 DLLs) |
-| windows-arm64 | windows-11-arm (MSYS2 CLANGARM64) | static OpenBLAS | `-static`; experimental |
+| windows-arm64 | windows-11-arm (MSYS2 CLANGARM64) | static OpenBLAS | `-static`; experimental (`continue-on-error`; see status below) |
+
+### `windows-arm64` status (checked 2026-12-22, issue #173)
+
+The `windows-arm64` job remains experimental (`continue-on-error: true`) because MSYS2
+`CLANGARM64` still has no native GNU Fortran package:
+
+- `mingw-w64-clang-aarch64-gcc-fortran` returns HTTP 404 on `packages.msys2.org`, and
+  the `release-binaries.yml` run of 2026-12-22 ([50936565487](https://github.com/sccn/pAMICA/actions/runs/50936565487),
+  job `windows-arm64`) failed in `Set up toolchain (Windows)` with
+  `error: target not found: mingw-w64-clang-aarch64-gcc-fortran`.
+- Alternative `CLANGARM64` Fortran compilers are now packaged
+  (`mingw-w64-clang-aarch64-flang` `23.1.8-1` and `mingw-w64-clang-aarch64-lfortran` `0.71.0-1`,
+  alongside `mingw-w64-clang-aarch64-openblas` `0.3.34-1` and `mingw-w64-clang-aarch64-python` `3.14.11-1`),
+  but `native/build.sh` uses GNU-specific flags (`-std=legacy`, `-fallow-argument-mismatch`,
+  `-static-libgfortran`, `-static-libgcc`, `-ffree-line-length-none`). LLVM `flang` previously
+  failed on legacy F90 flags such as `-std=legacy` and `-fallow-argument-mismatch`, and `flang`
+  `23.1.8-1` (as well as `lfortran` `0.71.0-1`) has not yet been re-tested against `amica15.f90`
+  for static linking or parity.
+- **Fallback:** `pamica.native.resolver` maps `windows-arm64` to the `amica15-windows-x64.exe`
+  release asset (and its `.sha256` checksum), which Windows 11 ARM runs under x64 emulation.
 
 ### License notices
 
