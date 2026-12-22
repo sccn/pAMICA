@@ -29,6 +29,10 @@ device is auto-detected (CUDA > MPS > CPU) with a printed fallback to CPU
 when the parity dtype (float64) is not representable on the detected device
 (MPS has no float64 support).
 
+The printed "paper" column is read from ``paper.md``'s Table 1 at run time
+(:func:`load_paper_table1`), so the script holds no second copy of the claims
+(issue #374).
+
 **Cost**: the full external-tier protocol (5 sequential Fortran fits at 2000
 iterations on a 70-channel, 747k-frame recording, plus 5 matching Python
 fits) is hours, not minutes, even on a fast machine -- see
@@ -69,6 +73,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -90,6 +95,7 @@ REPO = Path(__file__).resolve().parent.parent
 SAMPLE_DIR = REPO / "pamica" / "sample_data"
 BUNDLED_FDT = SAMPLE_DIR / "eeglab_data.fdt"
 BUNDLED_PARAMS_JSON = SAMPLE_DIR / "sample_params.json"
+PAPER_MD = REPO / "paper.md"
 DEFAULT_OUT_DIR = REPO / "benchmarks" / "results" / "reproduce_table1"
 
 # Protocol defaults matching docs/guides/validation.md's "Reproducing these
@@ -751,17 +757,99 @@ def check_sufficient_statistics(data: np.ndarray) -> dict[str, float]:
 
 _RULE = "-" * 78
 
+# Table 1's rows as (regime, metric), spelled as in paper.md after
+# ``_latex_to_plain``. ``load_paper_table1`` requires every one of them.
+RowKey = tuple[str, str]
+ROW_LL_GAP: RowKey = ("Single", "Log-likelihood gap (on002718)")
+ROW_CORRELATION: RowKey = ("Single", "Component correlation (on002718)")
+ROW_AMARI: RowKey = ("Single", "Amari distance (bundled)")
+ROW_SCORE: RowKey = ("Single", "Score functions; sufficient statistics")
+ROW_MULTI_CORRELATION: RowKey = (
+    "Multi",
+    "Correlation, one run: cross; within-Fortran",
+)
+ROW_MULTI_AMARI: RowKey = ("Multi", "Amari, one run: cross; within-Fortran")
+ROW_ENSEMBLE_AGREEMENT: RowKey = (
+    "Multi",
+    "Ensemble agreement, cross - within-Fortran",
+)
+ROW_ENSEMBLE_LL: RowKey = ("Multi", "Ensemble log-likelihood: Fortran; pamica")
+TABLE1_ROWS: tuple[RowKey, ...] = (
+    ROW_LL_GAP,
+    ROW_CORRELATION,
+    ROW_AMARI,
+    ROW_SCORE,
+    ROW_MULTI_CORRELATION,
+    ROW_MULTI_AMARI,
+    ROW_ENSEMBLE_AGREEMENT,
+    ROW_ENSEMBLE_LL,
+)
+_TABLE1_HEADER = ["Regime", "Metric (dataset)", "Result (mean)"]
 
-def _row(title: str, paper: str, *measured: str) -> None:
+
+def _latex_to_plain(cell: str) -> str:
+    """Render a Table 1 cell for the terminal, e.g. ``$6\\times10^{-6}$`` as
+    ``6e-6``. Raises on LaTeX it does not know rather than printing it garbled."""
+    text = re.sub(r"\\times\s*10\^\{([+-]?\d+)\}", r"e\1", cell)
+    text = re.sub(r"\\le\b\s*", "<= ", text)
+    text = text.replace("$", "").replace("`", "")
+    if re.search(r"[\\^{}]", text):
+        raise ValueError(f"unsupported LaTeX in paper.md Table 1 cell: {cell!r}")
+    return text.strip()
+
+
+def load_paper_table1(paper_path: Path | None = None) -> dict[RowKey, str]:
+    """Table 1's results from ``paper.md`` as plain text, keyed by
+    ``(regime, metric)``.
+
+    Raises ``ValueError`` when the table, or any row in ``TABLE1_ROWS``, is
+    missing, so a reworded row stops the script before any fit runs.
+    """
+    path = PAPER_MD if paper_path is None else paper_path
+    table: dict[RowKey, str] = {}
+    in_table = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not in_table:
+            in_table = cells == _TABLE1_HEADER
+            continue
+        if not line.startswith("|"):
+            break
+        if set(line) <= set("|-: "):
+            continue
+        if len(cells) != len(_TABLE1_HEADER):
+            raise ValueError(f"{path}: malformed Table 1 row: {line!r}")
+        regime, metric, result = map(_latex_to_plain, cells)
+        if (regime, metric) in table:
+            raise ValueError(f"{path}: duplicate Table 1 row: {regime} | {metric}")
+        table[regime, metric] = result
+    if not in_table:
+        raise ValueError(f"{path}: no table with the header {_TABLE1_HEADER}")
+    missing = [" | ".join(key) for key in TABLE1_ROWS if not table.get(key)]
+    if missing:
+        raise ValueError(
+            f"{path}: Table 1 has no result for {missing}; rows found: "
+            f"{[' | '.join(key) for key in table]}. If the paper reworded a row, "
+            "update its key in TABLE1_ROWS."
+        )
+    return table
+
+
+def _row(paper: dict[RowKey, str], key: RowKey, *measured: str) -> None:
     print(_RULE)
-    print(f"Row: {title}")
-    print(f"  paper:    {paper}")
+    print(f"Row: {' | '.join(key)}")
+    print(f"  paper:    {paper[key]}")
     for line in measured:
         print(f"  measured: {line}")
 
 
 def print_bundled_report(
-    nw: int, field: int, single: dict, multi: dict, score: dict
+    nw: int,
+    field: int,
+    single: dict,
+    multi: dict,
+    score: dict,
+    paper: dict[RowKey, str],
 ) -> None:
     """Print the bundled-tier rows, skipping any section a ``--skip-*`` flag
     left empty rather than crashing on a missing key."""
@@ -773,16 +861,16 @@ def print_bundled_report(
     print("=" * 78)
     if single:
         _row(
-            "Single | Amari distance (bundled)",
-            "0.006",
+            paper,
+            ROW_AMARI,
             f"pamica vs Fortran: mean={single['ng_vs_fortran_amari_mean']:.4f} "
             f"(n={single['n_seeds_ok']}/{single['n_seeds_requested']} seeds ok)",
             f"Fortran vs Fortran: mean={single['fortran_vs_fortran_amari_mean']:.4f}",
         )
     if score:
         _row(
-            "Single | Score functions, sufficient statistics",
-            "exact, ~1e-15",
+            paper,
+            ROW_SCORE,
             f"log-pdf max|diff|={score['max_log_pdf_diff']:.2e}, "
             f"score max|diff|={score['max_score_diff']:.2e} (formula identity, no data)",
             f"sufficient-statistics max|diff|={score['max_sufficient_stats_diff']:.2e} "
@@ -790,30 +878,30 @@ def print_bundled_report(
         )
     if multi:
         _row(
-            "Multi | Correlation, one run: cross; within-Fortran",
-            "0.65; 0.64 (sd 0.05)",
+            paper,
+            ROW_MULTI_CORRELATION,
             f"between={multi['corr_between_mean']:.3f} (sd {multi['corr_between_sd']:.3f}); "
             f"within-Fortran={multi['corr_within_fortran_mean']:.3f} "
             f"(sd {multi['corr_within_fortran_sd']:.3f})",
         )
         _row(
-            "Multi | Amari, one run: cross; within-Fortran",
-            "0.163; 0.174 (sd 0.02)",
+            paper,
+            ROW_MULTI_AMARI,
             f"between={multi['amari_between_mean']:.3f} (sd {multi['amari_between_sd']:.3f}); "
             f"within-Fortran={multi['amari_within_fortran_mean']:.3f} "
             f"(sd {multi['amari_within_fortran_sd']:.3f})",
         )
         _row(
-            "Multi | Ensemble agreement, cross - within-Fortran",
-            "correlation +0.011 (p=0.96); Amari -0.011 (p>0.999)",
+            paper,
+            ROW_ENSEMBLE_AGREEMENT,
             f"correlation diff={multi['corr_diff_between_minus_within_fortran']:+.3f} "
             f"(perm p={multi['corr_perm_p_not_worse']:.3f})",
             f"Amari diff={multi['amari_diff_between_minus_within_fortran']:+.3f} "
             f"(perm p={multi['amari_perm_p_not_worse']:.3f})",
         )
         _row(
-            "Multi | Ensemble log-likelihood: Fortran; pamica",
-            "-3.3539; -3.3629 (KS p=6e-5)",
+            paper,
+            ROW_ENSEMBLE_LL,
             f"Fortran={multi['fortran_ll_mean']:.4f} (sd {multi['fortran_ll_sd']:.3f}); "
             f"pamica={multi['ng_ll_mean']:.4f} (sd {multi['ng_ll_sd']:.3f}); "
             f"KS p={multi['ll_ks_p']:.2e} "
@@ -823,7 +911,9 @@ def print_bundled_report(
     print(_RULE)
 
 
-def print_external_report(nw: int, field: int, single: dict) -> None:
+def print_external_report(
+    nw: int, field: int, single: dict, paper: dict[RowKey, str]
+) -> None:
     if not single:
         return
     k = field / nw**2
@@ -831,16 +921,16 @@ def print_external_report(nw: int, field: int, single: dict) -> None:
     print(f"EXTERNAL tier: {nw}ch x {field}fr, k={k:.1f}")
     print("=" * 78)
     _row(
-        "Single | Log-likelihood gap (on002718)",
-        "within ~0.0005 of -3.6993",
+        paper,
+        ROW_LL_GAP,
         f"Fortran mean={single['fortran_ll_mean']:.4f} (sd {single['fortran_ll_sd']:.4f}); "
         f"pamica mean={single['ng_ll_mean']:.4f} (sd {single['ng_ll_sd']:.4f}); "
         f"gap={single['ll_gap_of_means']:.4f} "
         f"(n={single['n_seeds_ok']}/{single['n_seeds_requested']} seeds ok)",
     )
     _row(
-        "Single | Component correlation (on002718)",
-        "0.998",
+        paper,
+        ROW_CORRELATION,
         f"pamica vs Fortran: mean={single['ng_vs_fortran_corr_mean']:.4f} "
         f"(min={single['ng_vs_fortran_corr_min']:.4f}, sd {single['ng_vs_fortran_corr_sd']:.4f})",
         f"Fortran vs Fortran self-consistency: mean={single['fortran_vs_fortran_corr_mean']:.4f} "
@@ -879,6 +969,7 @@ def run_bundled_tier(
     args: argparse.Namespace, device: torch.device, binary: Path
 ) -> dict:
     print("\n### bundled tier ###")
+    paper = load_paper_table1()  # before the fits: a bad table fails here
     t_start = time.perf_counter()
     data, _params = load_bundled_data()
     nw, field = data.shape
@@ -918,7 +1009,7 @@ def run_bundled_tier(
 
     wall_clock = time.perf_counter() - t_start
     if single or multi or score:
-        print_bundled_report(nw, field, single, multi, score)
+        print_bundled_report(nw, field, single, multi, score, paper)
     print(f"bundled tier wall-clock: {wall_clock:.0f}s")
 
     return {
@@ -937,6 +1028,7 @@ def run_external_tier(
     args: argparse.Namespace, device: torch.device, binary: Path
 ) -> dict:
     print("\n### external tier ###")
+    paper = load_paper_table1()  # before the fits: a bad table fails here
     t_start = time.perf_counter()
     data = np.load(args.data).astype(np.float64)
     nw, field = data.shape
@@ -949,7 +1041,7 @@ def run_external_tier(
         data, seeds, args.max_iter, args.threads, device, binary, label="external"
     )
     wall_clock = time.perf_counter() - t_start
-    print_external_report(nw, field, single)
+    print_external_report(nw, field, single, paper)
     print(f"external tier wall-clock: {wall_clock:.0f}s")
 
     return {
