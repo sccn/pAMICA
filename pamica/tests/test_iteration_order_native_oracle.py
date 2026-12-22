@@ -7,6 +7,16 @@ with pamica's own initialization through its ``load_*`` inputs and run with
 with PyTorch's and NumPy's, iteration by iteration, together with the
 log-likelihood trajectory.
 
+The binary cannot load a sphere (:mod:`pamica.tests.native_oracle`), so every
+fit here runs on the binary's own (issue #369). PyTorch's and NumPy's
+eigendecompositions give spheres within 3.4e-15 and 1.1e-14 of it, up to 160
+times the round-off of its largest entry, and the ``rho=1`` mixture described
+below amplifies that: with its own sphere PyTorch's LL was off by 1.1e-6 at
+iteration 9 of the A-freeze run on the weekly continuous integration (CI)
+runner. The binary, seeded to carry PyTorch's sphere, is off from itself by
+1.2e-6 at the same iteration. Its thread-to-thread noise leaves this out,
+because the sphere does not depend on the thread count.
+
 The comparison bound is the reference's own round-off noise in the same setup,
 measured in the same test: the binary is run again with 2 and with 4 threads
 instead of 1, which only changes the order of its reductions, and the floor is
@@ -15,17 +25,18 @@ recording that noise grows quickly (one mixture shape sits at ``rho=1``, where
 the location update divides by ``|y|``), so it is the honest floor; each backend
 must stay within 10 times it. The multi-threaded runs are not reproducible from
 one run to the next (their reduction order is scheduled at run time), so the
-floor varies; the table gives its range over three runs. Measured (maximum over
-the trajectory, PyTorch / NumPy against the binary, which are reproducible,
-then the binary against itself):
+floor varies; the table gives its range over all pairings of at least 15 runs at
+each thread count. Measured on an Apple M4 Pro (maximum over the trajectory,
+PyTorch / NumPy against the binary, which are reproducible, then the binary
+against itself):
 
 =====================  =========================================  ================================================
 configuration          LL deviation                               ``A`` deviation
 =====================  =========================================  ================================================
-decreases, 30 its      2.7e-5 / 8.2e-5 (floor 4.1e-5 to 1.3e-4)   8.1e-4 / 6.8e-4 (floor 5.3e-4 to 1.2e-3)
-maxdecs ratchet        6.6e-6 / 8.6e-6 (floor 5.7e-6 to 9.6e-6)   3.0e-4 / 2.7e-4 (floor 1.4e-4 to 4.2e-4)
-A-freeze, doscaling    6.6e-7 / 4.4e-7 (floor 4.0e-7 to 4.3e-7)   5.0e-6 / 5.6e-6 (floor 4.3e-6 to 7.5e-6)
-A-freeze, no scaling   4.0e-7 / 8.0e-7 (floor 4.3e-7 to 6.1e-7)   1.3e-5 / 1.2e-5 (floor 1.2e-5 to 1.5e-5)
+decreases, 30 its      1.0e-4 / 6.3e-5 (floor 6.5e-5 to 1.4e-4)   1.4e-3 / 7.0e-4 (floor 7.7e-4 to 2.2e-3)
+maxdecs ratchet        8.5e-6 / 7.2e-6 (floor 3.8e-6 to 1.5e-5)   4.1e-4 / 4.2e-4 (floor 1.8e-4 to 6.2e-4)
+A-freeze, doscaling    4.6e-7 / 4.1e-7 (floor 9.3e-8 to 5.8e-7)   7.2e-6 / 6.9e-6 (floor 1.6e-6 to 4.7e-6)
+A-freeze, no scaling   1.0e-6 / 1.1e-6 (floor 4.1e-7 to 1.2e-6)   8.8e-6 / 9.8e-6 (floor 5.0e-6 to 1.5e-5)
 =====================  =========================================  ================================================
 
 Before the fix the same comparisons were 1.4e-2 / 2.2e-1 (decreases),
@@ -156,6 +167,33 @@ def _torch(cls: Any, cfg: Dict[str, Any]) -> Any:
     )
 
 
+def _share_sphered_data(
+    model: Any, X: np.ndarray, mean: np.ndarray, S: np.ndarray
+) -> None:
+    """Fit ``model`` to the recording as the reference centered and sphered it.
+
+    The model's own preprocessing runs first and its sphere must agree with the
+    reference's ``S`` to 1e-12; ``S`` and the data it gives then replace the
+    model's, so the fits start from the reference's state to the last bit
+    (issue #369).
+    """
+    is_numpy = isinstance(model, AMICA_NumPy)
+    name = "_preprocess_data" if is_numpy else "_preprocess"
+    original = getattr(model, name)
+
+    def preprocess(data: np.ndarray) -> Any:
+        original(data)
+        assert np.abs(np.asarray(model.sphere) - S).max() < 1e-12
+        sphered = S @ (X - mean[:, None])
+        if is_numpy:
+            model.sphere, model.data = S.copy(), sphered
+            return None
+        model.sphere = torch.from_numpy(S.copy())
+        return torch.from_numpy(sphered)
+
+    setattr(model, name, preprocess)
+
+
 def _with_history(model: Any, get_a) -> List[np.ndarray]:
     """``A`` in the reference layout after every real ``_update_parameters``
     call (a call-recording spy that calls straight through)."""
@@ -189,7 +227,7 @@ def _decreases(ll) -> List[int]:
 
 def _run(name: str, X: np.ndarray, workdir: Path, max_iter: int, pre: Any) -> dict:
     """The reference (1, 2 and 4 threads), PyTorch, NumPy and the pre-change
-    PyTorch, all from one seeded state."""
+    PyTorch, all from one seeded state and one sphere, the reference's."""
     from pamica.tests.native_oracle import (
         history_mixing,
         reference_mixing,
@@ -203,6 +241,7 @@ def _run(name: str, X: np.ndarray, workdir: Path, max_iter: int, pre: Any) -> di
     init._initialize_parameters()
     state = seed_from_torch(init)
     ref: Dict[int, Any] = {}
+    spheres: Dict[int, np.ndarray] = {}
     for threads in (1, *_FLOOR_THREADS):
         wd = workdir / f"t{threads}"
         out = run_seeded_reference(
@@ -216,10 +255,13 @@ def _run(name: str, X: np.ndarray, workdir: Path, max_iter: int, pre: Any) -> di
         )
         n = int((out.LL != 0).sum())
         ref[threads] = (out.LL[:n], history_mixing(wd, NW, NW))
+        spheres[threads] = out.S
         assert np.abs(out.S - init.sphere.numpy()).max() < 1e-12
 
+    S = spheres[1]  # of the run every fit below is compared with
     fits = {}
     t = _torch(AMICATorchNG, cfg)
+    _share_sphered_data(t, X, state.mean, S)
     t_a = _with_history(t, lambda: reference_mixing(t.A.numpy()))
     t.fit(X, max_iter=max_iter, verbose=False)
     fits["torch"] = (list(t.ll_history), t_a)
@@ -248,6 +290,7 @@ def _run(name: str, X: np.ndarray, workdir: Path, max_iter: int, pre: Any) -> di
         assert n.A is not None, "the NumPy backend was seeded with A above"
         return reference_mixing(n.A)
 
+    _share_sphered_data(n, X, state.mean, S)
     n_a = _with_history(n, numpy_mixing)
     n.fit(X)
     fits["numpy"] = ([float(v) for v in n.ll], n_a)
@@ -255,6 +298,7 @@ def _run(name: str, X: np.ndarray, workdir: Path, max_iter: int, pre: Any) -> di
     from pamica.tests.pre_change import with_normalized_initial_mixing
 
     old = _torch(with_normalized_initial_mixing(pre.torch_impl.core.AMICATorchNG), cfg)
+    _share_sphered_data(old, X, state.mean, S)
     old_a = _with_history(old, lambda: reference_mixing(old.A.numpy()))
     old.fit(X, max_iter=max_iter, verbose=False)
     fits["pre-change"] = (list(old.ll_history), old_a)
