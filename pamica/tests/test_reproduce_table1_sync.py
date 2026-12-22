@@ -67,7 +67,9 @@ def _print_reports(paper) -> None:
 
 
 def _printed_claims(out: str) -> dict[str, str]:
-    return dict(re.findall(r"^Row: (.*)\n  paper:    (.*)$", out, re.MULTILINE))
+    pairs = re.findall(r"^Row: (.*)\n  paper:    (.*)$", out, re.MULTILINE)
+    assert len(pairs) == len(dict(pairs)), "a Table 1 row was printed twice"
+    return dict(pairs)
 
 
 def _edited_paper(tmp_path: Path, old: str, new: str) -> Path:
