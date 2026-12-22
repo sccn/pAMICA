@@ -44,6 +44,13 @@ to repeat its original search, construct a new model with `restart_seeds` set to
 The Fortran reference sources in `pamica/` and the native binaries derive from the upstream `sccn/amica` repository, whose BSD 2-Clause license requires its copyright notice and license text to accompany source and binary redistributions (issue #373).
 `THIRD_PARTY_NOTICES.md`, `pamica/sample_data/ATTRIBUTION.md` and `native/README.md` now reproduce the notice.
 
+### NumPy backend
+
+**`AMICA_NumPy` now has `variance_order()`, the EEGLAB back-projected-variance component order that the PyTorch and MLX backends already had (issue #317).**
+It takes the same `model_idx` and `return_svar` arguments, and it refuses an unfitted or degenerate model the way the other backends do.
+On the bundled sample EEG (4096 samples, 10 iterations, one and two models), it returns the same order and the same variances, to round-off, as `AMICATorchNG` from the same fitted parameters, and the same order as `AMICAMLXNG` where MLX runs on an Apple GPU.
+Existing code needs no change.
+
 ## 0.4.0 - 2026-09-24
 
 MLX becomes a first-class backend, reachable through every wrapper feature (epic #324, completing the raw backend of epic #278),
