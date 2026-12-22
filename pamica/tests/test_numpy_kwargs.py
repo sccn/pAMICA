@@ -649,6 +649,7 @@ _REPRESENTATIVE_VALUES: Dict[str, Any] = {
     "use_min_dll": True,
     "use_grad_norm": True,
     "pdftype": 0,
+    "fix_init": True,
     "seed": 123,
     "n_restarts": 1,
     "restart_seeds": [7],

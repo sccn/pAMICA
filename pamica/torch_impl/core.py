@@ -50,6 +50,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -61,7 +62,18 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
-from ..initialization import initial_mixing
+from ..initialization import (
+    checkpoint_state,
+    initial_beta,
+    initial_mixing,
+    initial_mu,
+    load_init_state,
+    prepare_checkpoint_dir,
+    restart_checkpoint_dir,
+    validate_fix_init,
+    warm_start_params,
+    write_checkpoint,
+)
 from ..metrics import mir as mir_metric
 from ..metrics import model_probability_from_loglik, pairwise_mi
 from ..rank import (
@@ -763,6 +775,14 @@ class AMICATorchNG:
         which has no float64. float32 is NOT bit-parity with float64 (~7
         significant digits), so use float64 for Fortran-parity runs and float32
         for speed / Apple-GPU.
+    fix_init : bool, default=False
+        Start from the reference's deterministic initialization (Fortran
+        ``fix_init``, amica15.f90:747-810) instead of a random draw: the
+        identity for every model's ``A``, evenly spaced ``mu`` and unit
+        ``beta``. ``seed`` then has no effect, ``n_restarts > 1`` raises
+        ``ValueError`` (every restart would be the same fit), and with
+        ``n_models > 1`` the models stay copies of each other, which logs a
+        warning. Ignored by ``fit(init_state=...)``.
     """
 
     def __init__(
@@ -824,6 +844,7 @@ class AMICATorchNG:
         restart_seeds: Optional[Sequence[int]] = None,
         device: Optional[Union[str, torch.device]] = None,
         dtype: torch.dtype = torch.float64,
+        fix_init: bool = False,
     ):
         self.n_channels = n_channels
         # The input channel count, kept apart from n_channels, which
@@ -1017,6 +1038,14 @@ class AMICATorchNG:
         self._restart_seeds = restarts.resolve_seeds(n_restarts, restart_seeds, seed)
         self.n_restarts = int(n_restarts)
         self.restart_seeds = None if restart_seeds is None else list(restart_seeds)
+        # The reference's deterministic start (issue #312, pamica.initialization).
+        self.fix_init = bool(fix_init)
+        validate_fix_init(
+            self.fix_init,
+            n_models=n_models,
+            n_restarts=self.n_restarts,
+            owner="AMICATorchNG",
+        )
         # Per-restart records, set by fit(): index-aligned lists of the seed each
         # restart ran from, the log-likelihood it returned (NaN for a degenerate
         # restart) and why it stopped. A degenerate restart is excluded from
@@ -1285,21 +1314,17 @@ class AMICATorchNG:
         # One row per component (issue #334): model h's block is rows
         # h*n..(h+1)*n-1. Drawn and normalized to unit-norm components as the
         # reference does (issue #341, pamica.initialization).
-        A_np = initial_mixing(rng, n, m)
+        A_np = initial_mixing(rng, n, m, fix_init=self.fix_init)
 
         comp_list_np = np.zeros((n, m), dtype=np.int64)
         for h in range(m):
             comp_list_np[:, h] = np.arange(h * n, (h + 1) * n)
 
-        mu_np = np.zeros((nmix, ncomp), dtype=np.float64)
-        for k in range(ncomp):
-            mu_np[:, k] = np.linspace(-1, 1, nmix)
-            mu_np[:, k] += 0.05 * (1 - 2 * rng.rand(nmix))
+        mu_np = initial_mu(rng, nmix, ncomp, fix_init=self.fix_init)
 
         alpha_np = np.ones((nmix, ncomp), dtype=np.float64) / nmix
 
-        beta_np = np.ones((nmix, ncomp), dtype=np.float64)
-        beta_np += 0.1 * (0.5 - rng.rand(nmix, ncomp))
+        beta_np = initial_beta(rng, nmix, ncomp, fix_init=self.fix_init)
 
         rho_np = self.rho0 * np.ones((nmix, ncomp), dtype=np.float64)
         gm_np = np.ones(m, dtype=np.float64) / m
@@ -1332,6 +1357,35 @@ class AMICATorchNG:
         self.rholrate = self.rholrate0
         self.rholrate_cap = self.rholrate0
         self.iteration = 0
+        self._update_unmixing_matrices()
+
+    def _apply_init_state(self, state: dict) -> None:
+        """Replace the initial parameters with ``state``'s (issue #312).
+
+        Runs after :meth:`_initialize_parameters`, which has just reset the
+        schedules and learning rates, so only the model parameters come from the
+        state; :func:`pamica.initialization.warm_start_params` checks them.
+        """
+        assert self.sphere is not None
+        try:
+            params = warm_start_params(
+                state,
+                n=self.n_channels,
+                n_models=self.n_models,
+                n_mix=self.n_mix,
+                n_comps=self.n_comps,
+                pdftype=self.pdftype,
+                sphere=self.sphere.detach().cpu().numpy(),
+                owner="AMICATorchNG",
+            )
+        except ValueError:
+            # The instance holds an untrained start by now, so it must not keep
+            # the healthy stop reason of an earlier fit.
+            self.stop_reason = restarts.ERROR_STOP_REASON
+            raise
+        for name, value in params.items():
+            dtype = None if name in self._INT_PARAM_TENSORS else self.dtype
+            setattr(self, name, torch.from_numpy(value).to(self.device, dtype))
         self._update_unmixing_matrices()
 
     def _update_unmixing_matrices(self):
@@ -2498,6 +2552,9 @@ class AMICATorchNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[Union[dict, str, Path]] = None,
+        checkpoint_dir: Optional[Union[str, Path]] = None,
+        writestep: int = 0,
     ) -> "AMICATorchNG":
         """Fit the model to data, running ``n_restarts`` fits and keeping the best.
 
@@ -2516,6 +2573,29 @@ class AMICATorchNG:
         ----------
         X, max_iter, verbose, mir_step
             As :meth:`_fit_once`.
+        init_state : dict, str or Path, optional
+            Start from an earlier fit's parameters (issue #312): a
+            ``state_dict()`` from any array backend, or the path of a checkpoint
+            or a saved model. ``A``, ``c``, ``gm``, ``alpha``, ``mu``, ``beta``,
+            ``rho``, ``comp_list`` and the density families are restored after
+            their sizes are checked. Everything else starts over as in a new
+            fit: the iteration count and every schedule read from it (Newton
+            waits for ``newt_start`` again), the learning rates, the histories,
+            outlier rejection, and the mean and sphere, which come from ``X``.
+            ``seed`` and ``fix_init`` have no effect, and ``n_restarts > 1``
+            raises ``ValueError``.
+        checkpoint_dir : str or Path, optional
+            Directory for periodic checkpoints (issue #312), written when
+            ``writestep`` is also set. Created if absent; one that already holds
+            checkpoints raises ``FileExistsError``.
+        writestep : int, default=0
+            Write a checkpoint every ``writestep`` iterations, counted from 1
+            (Fortran ``writestep``). ``checkpoint_iter_NNNNNN.pt`` holds the
+            state after iteration ``NNNNNN``'s update, the one a fit with that
+            ``max_iter`` and ``keep_best=False`` returns; like the reference's,
+            it is written before that iteration's outlier rejection. Pass its
+            path as ``init_state``, or load it with ``AMICA.load``. With
+            ``n_restarts > 1`` restart ``i`` writes to ``restart_0i``.
 
         Returns
         -------
@@ -2541,23 +2621,47 @@ class AMICATorchNG:
         applies exactly as it does to a single degenerate fit.
         """
         seeds = self._restart_seeds
+        start = (
+            None
+            if init_state is None
+            else load_init_state(
+                init_state, n_restarts=len(seeds), owner="AMICATorchNG"
+            )
+        )
+        directory = prepare_checkpoint_dir(
+            checkpoint_dir, writestep, owner="AMICATorchNG"
+        )
         if len(seeds) == 1:
             # Single-restart path: no snapshot, no reseeding of anything that is
             # not already the constructor's seed (seeds[0] IS self.seed unless
             # the caller passed an explicit one-element restart_seeds), so this
             # is byte-for-byte the pre-#198 fit.
             self.seed = seeds[0]
-            self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+            self._fit_once(
+                X,
+                max_iter=max_iter,
+                verbose=verbose,
+                mir_step=mir_step,
+                init_state=start,
+                checkpoint_dir=directory,
+                writestep=writestep,
+            )
             self.restart_seeds_ = list(seeds)
             self.restart_lls_ = [
                 float("nan") if self.final_ll_ is None else float(self.final_ll_)
             ]
             self.restart_stop_reasons_ = [self.stop_reason]
             return self
-        return self._fit_restarts(X, max_iter, verbose, mir_step)
+        return self._fit_restarts(X, max_iter, verbose, mir_step, directory, writestep)
 
     def _fit_restarts(
-        self, X: np.ndarray, max_iter: int, verbose: bool, mir_step: int
+        self,
+        X: np.ndarray,
+        max_iter: int,
+        verbose: bool,
+        mir_step: int,
+        checkpoint_dir: Optional[Path] = None,
+        writestep: int = 0,
     ) -> "AMICATorchNG":
         """Run one full fit per restart seed and keep the winner (issue #198).
 
@@ -2577,7 +2681,14 @@ class AMICATorchNG:
         for index, seed in enumerate(seeds):
             self.seed = seed
             try:
-                self._fit_once(X, max_iter=max_iter, verbose=verbose, mir_step=mir_step)
+                self._fit_once(
+                    X,
+                    max_iter=max_iter,
+                    verbose=verbose,
+                    mir_step=mir_step,
+                    checkpoint_dir=restart_checkpoint_dir(checkpoint_dir, index),
+                    writestep=writestep,
+                )
             except (RuntimeError, restarts.RejectionExhaustedError) as exc:
                 # A truly singular A makes torch.linalg.inv raise
                 # torch.linalg.LinAlgError (a RuntimeError) instead of producing
@@ -2663,6 +2774,9 @@ class AMICATorchNG:
         max_iter: int = 100,
         verbose: bool = True,
         mir_step: int = 0,
+        init_state: Optional[dict] = None,
+        checkpoint_dir: Optional[Path] = None,
+        writestep: int = 0,
     ) -> "AMICATorchNG":
         """Run one fit (one initialization, one EM loop) -- what :meth:`fit`
         calls once per restart.
@@ -2699,6 +2813,9 @@ class AMICATorchNG:
             the sphere exists, inside the per-waypoint :meth:`mir` call below,
             whose ``ValueError`` is already caught and logged rather than
             propagated (issue #283).
+        init_state, checkpoint_dir, writestep
+            As :meth:`fit`, already read and checked by it: the state dict, and
+            the directory this restart writes to (``None`` for no checkpoints).
 
         Returns
         -------
@@ -2831,12 +2948,16 @@ class AMICATorchNG:
         n_total = X_t.shape[1]
 
         self._initialize_parameters()
+        # Cleared before the warm start, so that a refused init_state does not
+        # leave an earlier fit's record beside the new, untrained parameters.
         self.ll_history = []
         self.nd_history = []
         self._component_nd = []
         self.mir_history_ = []
         self.numrej = 0
         self.n_newton_fallbacks = 0
+        if init_state is not None:
+            self._apply_init_state(init_state)
         self.stop_reason = "max_iter"
         self.good_idx = (
             torch.arange(n_total, device=self.device) if self.do_reject else None
@@ -3200,6 +3321,16 @@ class AMICATorchNG:
             ):
                 self._identify_shared_comps()
                 self._update_unmixing_matrices()
+
+            # Periodic checkpoint (issue #312), where the reference writes its
+            # own: after the update and before rejection (amica15.f90:1122-1140).
+            if checkpoint_dir is not None and schedule.every(it, writestep):
+                write_checkpoint(
+                    checkpoint_dir,
+                    it,
+                    ".pt",
+                    lambda f: torch.save(checkpoint_state(self.state_dict()), f),
+                )
 
             # MIR waypoint (issue #137), following the NumPy backend's
             # writestep/histstep idiom (numpy_impl/core.py). Computed from the
@@ -4302,6 +4433,8 @@ class AMICATorchNG:
             # a reload re-runs the same search.
             "n_restarts": self.n_restarts,
             "restart_seeds": self.restart_seeds,
+            # Additive (issue #312): a payload without it was drawn at random.
+            "fix_init": self.fix_init,
             # Store dtype by name (e.g. "float64") to keep the payload
             # weights_only-safe; rebuilt via getattr(torch, ...) on load.
             "dtype": str(self.dtype).split(".")[-1],

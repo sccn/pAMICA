@@ -60,6 +60,32 @@ Fits themselves are bit-identical to before, and existing code needs no change.
 The reference's `out.txt` run log has no file counterpart on the PyTorch and MLX backends;
 the [differences guide](guides/amica-differences.md#the-run-log-is-kept-in-memory-issue-314) lists what replaces it.
 
+### Long fits: warm start and checkpoints
+
+**A fit can now start from an earlier one, and a long fit can save its progress, on the PyTorch, NumPy and MLX backends (issue #312).**
+Default fits are bit-identical to before, and existing code needs no change.
+
+- **Warm start:** `fit(init_state=...)` starts from the parameters of an earlier fit.
+  Pass a `state_dict()` from any array backend, or the path of a checkpoint or saved model.
+  A state whose channel, model or mixture counts do not match raises `ValueError`.
+  The iteration count, learning rates and schedules start over, so set `newt_start=1` to keep Newton on in a resumed fit.
+- **Checkpoints:** `fit(checkpoint_dir=..., writestep=N)` on `AMICA`, `AMICATorchNG` and `AMICAMLXNG` saves the state every `N` iterations.
+  Resume with `init_state`, or open the file with `AMICA.load`.
+  Use a new directory for each fit; one that already holds checkpoints is refused.
+  `AMICA_NumPy` keeps its own `writestep` output in `outdir`.
+- **NumPy state:** `AMICA_NumPy.state_dict()` is new and returns a state that `init_state` accepts.
+
+**`fix_init=True` starts a fit from fixed parameters, so the result does not depend on the seed (issue #312).**
+It is a new constructor option on every array backend and works through `AMICA.fit` and parameter files, where `fix_init` used to be dropped with a warning.
+The Fortran binary's own `fix_init` reads an array before assigning it and can end in not a number (NaN);
+pamica uses the values its source assigns.
+With several models, a fixed start leaves them all identical, and pamica logs a warning.
+
+The [differences guide](guides/amica-differences.md#fixed-start-warm-start-and-checkpoints-issue-312) has the details,
+and lists two groups of reference options that pamica deliberately leaves out:
+the `update_*` switches that hold a parameter family fixed,
+and, on PyTorch and MLX, the redraw after an early non-finite likelihood.
+
 ### Native binary
 
 **`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**

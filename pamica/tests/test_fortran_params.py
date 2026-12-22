@@ -137,16 +137,23 @@ def test_block_size_search_keys_translate(parsed):
 
 def test_checkpoint_keys_translate(parsed):
     """writestep/do_history/histstep moved out of the unsupported table
-    (issue #304): the reader translates what ANY backend supports, and the
-    legacy NumPy backend implements periodic on-disk checkpointing under
-    these exact names/semantics. Torch/MLX have no matching mechanism yet
-    (issue #312), so their consumer (AMICA.fit) is the one that warns."""
+    (issue #304): the reader translates what ANY backend supports. writestep
+    is every array backend's checkpoint cadence (issue #312); the do_history
+    snapshots are NumPy's only, so AMICA.fit warns about those."""
     assert parsed["do_history"] is False
     assert parsed["writestep"] == 20
     assert parsed["histstep"] == 10
     for key in ("writestep", "do_history", "histstep"):
         assert FORTRAN_TO_PAMICA_KEY[key] == key
         assert key not in FORTRAN_UNSUPPORTED_KEYS
+
+
+def test_fix_init_translates(parsed):
+    """fix_init moved out of the unsupported table with issue #312: every array
+    backend takes it as a constructor keyword."""
+    assert parsed["fix_init"] is False
+    assert FORTRAN_TO_PAMICA_KEY["fix_init"] == "fix_init"
+    assert "fix_init" not in FORTRAN_UNSUPPORTED_KEYS
 
 
 def test_block_size_search_keys_reach_the_backend(tmp_path):
@@ -176,14 +183,14 @@ def test_mapping_tables_partition_every_known_fortran_key():
 
 
 def test_table_sizes_match_the_documented_counts():
-    """Pins the module docstring's/docs' "60 keys covering 59 distinct
-    pamica-side names" and "29 keywords" figures, so a future move between
+    """Pins the module docstring's/docs' "61 keys covering 60 distinct
+    pamica-side names" and "28 keywords" figures, so a future move between
     FORTRAN_TO_PAMICA_KEY and FORTRAN_UNSUPPORTED_KEYS (like writestep/
     do_history/histstep's issue #304 move) forces those counts to be
     revisited rather than silently going stale."""
-    assert len(FORTRAN_TO_PAMICA_KEY) == 60
-    assert len(set(FORTRAN_TO_PAMICA_KEY.values())) == 59
-    assert len(FORTRAN_UNSUPPORTED_KEYS) == 29
+    assert len(FORTRAN_TO_PAMICA_KEY) == 61
+    assert len(set(FORTRAN_TO_PAMICA_KEY.values())) == 60
+    assert len(FORTRAN_UNSUPPORTED_KEYS) == 28
 
 
 def test_missing_source_disables_unrecognized_filtering(tmp_path, monkeypatch):
@@ -417,11 +424,10 @@ class TestFitAppliesFileDefaults:
         assert "files" in warnings
 
     def test_checkpoint_settings_warn_not_applied(self, real_data, caplog):
-        """writestep/do_history/histstep are translated (issue #304) because
-        the legacy NumPy backend supports them, but AMICATorchNG has no
-        matching constructor keyword (issue #312), so fitting from
-        input.param -- which sets all three -- must still name them in the
-        "not applied" warning rather than silently dropping them."""
+        """input.param sets writestep/do_history/histstep. Without a
+        checkpoint_dir there is nowhere to write (issue #312), and the
+        do_history snapshots are NumPy's only, so a fit must name all three in
+        the "not applied" warning rather than silently dropping them."""
         model = AMICA.from_params_file(str(PARAM_FILE), verbose=False)
         with caplog.at_level(logging.WARNING, logger="pamica.amica"):
             model.fit(real_data[:, :4096], max_iter=1, seed=0)

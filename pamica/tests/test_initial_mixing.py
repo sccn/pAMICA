@@ -438,13 +438,10 @@ def test_a_wrapper_save_restores_A_as_is(X, tmp_path):
 def test_numpy_fix_init_starts_from_the_identity(X, tmp_path, monkeypatch):
     """The NumPy backend's ``fix_init`` starts every model from the identity,
     whose components already have unit norm, and draws nothing: not ``A``,
-    and not ``mu`` or ``beta`` either (amica15.f90:754, :767, :806-810). It is
-    an attribute, not a constructor keyword or a params-file key (neither
-    accepts it, issue #346 and ``FORTRAN_UNSUPPORTED_KEYS``)."""
-    with pytest.raises(TypeError, match="fix_init"):
-        _numpy_model(tmp_path, fix_init=True)
-    model = _numpy_model(tmp_path)
-    model.fix_init = True
+    and not ``mu`` or ``beta`` either (amica15.f90:754, :767, :806-810). A
+    constructor keyword since issue #312, on every array backend
+    (``test_warm_start_checkpoints.py``)."""
+    model = _numpy_model(tmp_path, fix_init=True)
     records = _record_starts(model, monkeypatch)
     model.fit(X)
     assert len(records) == 1
