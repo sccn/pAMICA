@@ -3151,15 +3151,13 @@ class AMICAMLXNG:
             # kurt_start counts from 1, like every reference schedule. num_kurt=0
             # disables switching (the family stays at its pdftype=1
             # super-Gaussian init). Placed BEFORE the sharing hook below, matching
-            # AMICATorchNG's source order -- component sharing does not
-            # synchronize pdtype across merged columns (see
-            # shared_components()), so running the switch first means a
-            # just-merged pair still gets independently re-evaluated kurtosis
-            # this same iteration. This ordering is documentation, not a
-            # regression-tested contract: no test here pins the hooks' relative
-            # order (both are no-ops for most configurations, and share_comps
-            # x pdftype=1 has no bit-exact oracle either way to pin against), so
-            # a future accidental swap would not be caught by the suite.
+            # AMICATorchNG's source order. Switching first evaluates kurtosis
+            # on the pre-merge W; the reverse order would use the W rebuilt
+            # from the merged comp_list, which can change the selected
+            # families. This relative order is pinned across
+            # AMICATorchNG and AMICAMLXNG by
+            # pamica/tests/test_hook_ordering.py (issue #320), which notes
+            # that share_comps x pdftype=1 has no bit-exact Fortran oracle.
             if self.do_choose_pdfs and self.n_kurt_done < self.num_kurt:
                 if schedule.periodic_due(it, self.kurt_start, self.kurt_int):
                     self._choose_pdfs(X_use)
