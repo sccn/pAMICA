@@ -173,15 +173,35 @@ def test_native_threads_conflicting_max_threads_raises():
         AMICANative(threads=2).fit(np.zeros((4, 100)), max_threads=4)
 
 
-@pytest.mark.parametrize("threads", [0, -1, 2.0, "2", True])
+@pytest.mark.parametrize("threads", [0, -1, 2.0, True, "0", "-1", "2.5", "two"])
 def test_native_threads_must_be_a_positive_integer(threads):
     with pytest.raises(ValueError, match="threads must be a positive integer"):
         AMICANative(threads=threads)
 
 
-@pytest.mark.parametrize("threads", [3, np.int64(3)])
-def test_native_threads_accepts_python_and_numpy_integers(threads):
+@pytest.mark.parametrize("threads", [3, np.int64(3), "3"])
+def test_native_threads_accepts_integers_and_decimal_text(threads):
     assert _written_param(AMICANative(threads=threads))["max_threads"] == "3"
+
+
+@pytest.mark.parametrize("max_threads", [0, -1])
+def test_native_max_threads_must_be_a_positive_integer(tmp_path, max_threads):
+    """``max_threads=0`` divided by zero in the default block size, and a negative
+    one passed the block-size check. The binary path does not exist, so a fit that
+    got past the check would raise ``FileNotFoundError`` instead."""
+    eng = AMICANative(binary=tmp_path / "nope")
+    with pytest.raises(ValueError, match="max_threads must be a positive integer"):
+        eng.fit(np.zeros((4, 100)), max_threads=max_threads)
+    with pytest.raises(ValueError, match="max_threads must be a positive integer"):
+        eng.fit(np.zeros((4, 100)), max_threads=max_threads, block_size=8)
+
+
+def test_native_max_threads_text_sets_the_default_block():
+    """A ``max_threads`` read from a file's text divides the default block the way
+    the integer does."""
+    written = _written_param(AMICANative(), max_threads="4")
+    assert written["max_threads"] == "4"
+    assert written["block_size"] == "2048"  # 8192 // 4
 
 
 # --------------------------------------------------------------------------

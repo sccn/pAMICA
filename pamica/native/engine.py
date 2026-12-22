@@ -121,16 +121,19 @@ def _fmt(v: object) -> str:
     return str(v)
 
 
-def _thread_count(threads: object) -> int:
+def _thread_count(threads: object, name: str = "threads") -> int:
     """``threads`` as an ``int``, or a ``ValueError`` if it is not a positive
-    integer."""
-    if (
-        isinstance(threads, bool)
-        or not isinstance(threads, (int, np.integer))
-        or threads < 1
-    ):
-        raise ValueError(f"threads must be a positive integer; got {threads!r}")
-    return int(threads)
+    integer. ``name`` is the setting's name in that error. Decimal text such as
+    ``"4"`` counts, since a value copied from an ``input.param`` file arrives as
+    text."""
+    count: int | None = None
+    if isinstance(threads, str) and threads.isdecimal():
+        count = int(threads)
+    elif isinstance(threads, (int, np.integer)) and not isinstance(threads, bool):
+        count = int(threads)
+    if count is None or count < 1:
+        raise ValueError(f"{name} must be a positive integer; got {threads!r}")
+    return count
 
 
 def _check_block_size(block_size: int, max_threads: int, n_samples: int) -> None:
@@ -264,8 +267,8 @@ class AMICANative:
             for key, value in src.items():
                 merged[_ALIASES.get(key, key)] = value
                 given.add(_ALIASES.get(key, key))
-        # int(str(...)): a value passed as a file's text ("10") reads the same.
-        threads = int(str(merged["max_threads"]))
+        # Checked like threads: a positive integer, or its text from a file.
+        threads = _thread_count(merged["max_threads"], "max_threads")
         if "block_size" not in given:
             # pamica's block_size counts the samples of one block; the
             # binary's counts one thread's share of it, and it runs
