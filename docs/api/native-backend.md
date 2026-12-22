@@ -45,7 +45,10 @@ the values the PyTorch, MLX and NumPy backends default to, under the binary's ke
 The binary's `block_size` counts one thread's share of a block, and it processes no block at all,
 writing an all-NaN fit, when `max_threads * block_size` exceeds the samples (issue #292).
 Unless you pass `block_size`, the engine writes pamica's 8192-sample block, capped at the data's length, divided by the thread count (10 unless `threads` or `max_threads` is given),
-so a default run keeps pamica's block and never meets that case; a `block_size` you pass is written as is.
+so a default run keeps pamica's block and leaves the binary at least one block whenever there are as many samples as threads.
+A `block_size` you pass is written as is, up to `n_samples // max_threads`;
+a larger one raises a `ValueError` before the binary runs.
+With fewer samples than threads no `block_size` is valid, so every run raises that error, a default one included.
 pamica settings the binary has no keyword for, such as `keep_best` and `mineig_rel`, are not written,
 so the binary returns its last iterate and applies the absolute `mineig` floor.
 Keys only the binary reads (`max_threads`, `byte_size`, `writestep`, the `load_*` and `update_*` switches) keep the bundled `input.param`'s values unless you set them.

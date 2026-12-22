@@ -57,6 +57,22 @@ NumPy receives the settings under its own key names, through the backend's own t
 PyTorch and MLX both run through `AMICA(backend=...)`, whose constructors share the canonical names.
 A setting a backend cannot apply is named in a warning rather than dropped silently.
 
+**`block_size` counts different things on the two sides.**
+pamica's `block_size` is the total number of samples in a block.
+The Fortran binary's is per thread, so one of its blocks holds `max_threads * block_size` samples.
+To compare runs bit for bit, match the total samples per block:
+set the binary's `block_size` to pamica's divided by `max_threads`.
+The harness runs the reference with `max_threads` 1, where the two values coincide.
+
+The binary processes `n_samples // (max_threads * block_size)` blocks per iteration.
+On a short recording, or with many threads, that can round down to zero:
+the binary then exits normally with a log-likelihood of exactly 0 and NaN weights (issue #292).
+Keep its `block_size` at or below `n_samples // max_threads`; for example, 10 threads on 4096 samples allow at most 409.
+`AMICANative` raises a `ValueError` above that limit.
+The harness lowers the reference's `block_size` to the limit with a warning,
+and it discards a reference run whose final log-likelihood is 0, non-finite or missing.
+If you run the binary on your own `input.param`, check the limit yourself.
+
 Each backend gets its own report: `validation_report.txt` for PyTorch (the name the default run has always used),
 and `validation_report_numpy.txt` or `validation_report_mlx.txt` for the others.
 Passing `--backend` explicitly also prints a one-row-per-backend summary with runtimes and saves it as `parity_summary.md`;
