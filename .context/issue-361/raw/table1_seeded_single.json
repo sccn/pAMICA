@@ -57,17 +57,23 @@
   "mean_amari": 0.005834320075276311,
   "max_amari": 0.008762045272554368
  },
- "pamica_refit": [],
+ "pamica_refit": [
+  {
+   "seed": 301,
+   "bit_identical": true,
+   "max_abs_difference": 0.0
+  }
+ ],
  "reference_threads": 1,
  "reference_version": "v0.3.3",
  "provenance": {
-  "commit": "7b994299687c79b5249f0c154944de4daac881e5",
+  "commit": "b9cc6443a0658415f4ee7eb28d499a9b664b6dd0",
   "package_tree": "46aa19c7e6794e2e2d9d0ca919d0a0de6c066b93",
   "package_modified": false,
   "host": "Darwin 27.3.0 arm64",
   "torch": "2.12.1",
   "numpy": "2.5.0",
-  "torch_threads": 2,
+  "torch_threads": 1,
   "mlx": "0.32.0"
  }
 }
