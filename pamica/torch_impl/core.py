@@ -59,6 +59,7 @@ from tqdm import tqdm
 from .. import blocktune
 from .. import restarts
 from .. import schedule
+from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
 from ..initialization import initial_mixing
 from ..metrics import mir as mir_metric
@@ -637,6 +638,8 @@ class AMICATorchNG:
         :meth:`_identify_shared_comps`.
     do_mean, do_sphere, do_approx_sphere : bool
         Preprocessing options, matching ``pamica.AMICA._preprocess_data``.
+        ``do_sphere=False`` divides each channel by its standard deviation, as
+        in the reference (issue #328); see :mod:`pamica.channel_scaling`.
     pcakeep, pcadb : int, float, optional
         Explicit PCA dimensionality reduction. ``pcakeep`` keeps that many
         principal dimensions (Fortran ``pcakeep``); ``pcadb`` keeps those whose
@@ -1171,8 +1174,13 @@ class AMICATorchNG:
             # numeigs kept eigenvalues regardless of full rank.
             sldet = float(-0.5 * torch.log(evals[:n_comp]).sum().item())
         else:
-            sphere = torch.eye(data_dim, dtype=torch.float64)
-            sldet = 0.0
+            # The reference still divides each channel by its standard deviation
+            # (amica15.f90:516-526, issue #328); shared by every array backend.
+            sphere_np, sldet = variance_normalization(
+                X_cpu.numpy(), mean_removed=self.do_mean
+            )
+            sphere = torch.from_numpy(sphere_np)
+            X_cpu = sphere @ X_cpu
 
         self.mean = mean.to(device=self.device, dtype=self.dtype)
         self.sphere = sphere.to(device=self.device, dtype=self.dtype)

@@ -109,6 +109,7 @@ from scipy.special import digamma, gamma, gammaln
 from .. import blocktune
 from .. import restarts
 from .. import schedule
+from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
 from ..initialization import initial_mixing
 from ..metrics import mir as mir_metric
@@ -1110,8 +1111,10 @@ class AMICAMLXNG:
             Xc = sphere @ Xc
             sldet = float(-0.5 * np.log(evals).sum())
         else:
-            sphere = np.eye(data_dim)
-            sldet = 0.0
+            # The reference still divides each channel by its standard deviation
+            # (amica15.f90:516-526, issue #328); shared by every array backend.
+            sphere, sldet = variance_normalization(Xc, mean_removed=self.do_mean)
+            Xc = sphere @ Xc
 
         self.mean = mx.array(mean.astype(np.float32))
         self.sphere = mx.array(sphere.astype(np.float32))

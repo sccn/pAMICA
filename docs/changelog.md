@@ -8,6 +8,21 @@ Each release's section is also its note on the
 
 ## Unreleased
 
+### Fitting follows the reference
+
+**Behavior change: `do_sphere=False` now divides each channel by its standard deviation, on the PyTorch, NumPy and MLX backends.**
+This is what the Fortran reference's source does when sphering is off (amica15.f90:516-526);
+pamica fitted the unscaled data (issue #328).
+The reported log-likelihood now also includes the reference's term for the scaling, `sum(0.5*log(S(i,i)))`, which is half of the log-determinant,
+and `do_mean=False` scales by the root mean square, since the reference does not center the data again.
+A flat channel is scaled by zero, with a warning that names it; drop such channels before fitting, because the likelihood can collapse with them, as it does in the reference.
+`pamica.numpy_impl.data.preprocess_data` follows the same rule.
+Fits with sphering on, the default, are unchanged.
+Refit any `do_sphere=False` model you want to compare with new ones; saved models still load and transform as they were fitted.
+The reference binary itself stops working with `do_sphere 0` because of a missing allocation after this step,
+so the backends are checked against its source and against each other;
+the [differences guide](guides/amica-differences.md#do_spherefalse-divides-each-channel-by-its-standard-deviation-issue-328) has the details.
+
 ### Native binary
 
 **`AMICANative(threads=N)` now runs the Fortran binary with `N` threads.**

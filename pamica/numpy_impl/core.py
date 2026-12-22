@@ -98,6 +98,7 @@ from tqdm import tqdm
 from .. import blocktune
 from .. import restarts
 from .. import schedule
+from ..channel_scaling import variance_normalization
 from ..fortran_params import read_params_file
 from ..initialization import initial_mixing, validate_supplied_mixing
 from ..rank import (
@@ -1814,8 +1815,12 @@ class AMICA:
             # omission was why the NumPy LL sat ~ +1.5 instead of ~ -3.4.
             self.sldet = float(-0.5 * np.sum(np.log(evals[:n_comp])))
         else:
-            self.sphere = np.eye(self.data_dim)
-            self.sldet = 0.0
+            # The reference still divides each channel by its standard deviation
+            # (amica15.f90:516-526, issue #328); shared by every array backend.
+            self.sphere, self.sldet = variance_normalization(
+                data, mean_removed=self.do_mean
+            )
+            data = np.dot(self.sphere, data)
 
         # self.sphere was just (re)built: any cached back-map now describes a
         # stale sphere. Covers every assignment above regardless of branch.
