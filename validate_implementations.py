@@ -235,9 +235,9 @@ def default_reference_binary(*, download: bool = True) -> Path:
     ``--native-engine`` help refers to it; ``--fortran-binary`` bypasses it):
     first the native engine, through
     :func:`pamica.native.resolver.resolve` -- the ``PAMICA_NATIVE_BINARY``
-    override, then the cached release binary for the host, then a fresh
-    download of it (verified against its SHA-256); failing all of those, the
-    bundled macOS x86_64 ``sample_data/amica15mac`` fixture, with a warning.
+    override, else the release binary for the host, whose lookup, caching and
+    checksum verification that function documents; failing that, the bundled
+    macOS x86_64 ``sample_data/amica15mac`` fixture, with a warning.
 
     The native engine is built from a source carrying the ``seed`` option
     (sccn/amica PR #54), so its runs are reproducible; the fixture predates it
@@ -258,6 +258,41 @@ def default_reference_binary(*, download: bool = True) -> Path:
         return LEGACY_BINARY
 
 
+def clamp_fortran_block_size(block_size: int, n_samples: int, max_threads: int) -> int:
+    """``block_size``, at most the ``n_samples // max_threads`` the binary can run.
+
+    The binary's ``block_size`` is per thread, and it processes
+    ``n_samples // (max_threads * block_size)`` blocks (amica15.f90:1215-1227):
+    none for a larger value, which ends in LL 0 and NaN weights (issue #292).
+    A clamped value is reported.
+    """
+    limit = max(1, n_samples // max_threads)
+    if block_size <= limit:
+        return block_size
+    print(
+        f"WARNING: block_size={block_size} exceeds the {limit} samples per thread "
+        f"of the reference run (n_samples={n_samples}, max_threads={max_threads}), "
+        f"which would leave it no block to process; running it with "
+        f"block_size={limit} (issue #292)."
+    )
+    return limit
+
+
+def reference_ll_failure(final_ll: Optional[float]) -> Optional[str]:
+    """Why a reference run ending at ``final_ll`` is unusable, or ``None``.
+
+    The binary exits 0 from a degenerate run, so its final LL is the check: an
+    exact 0 means it processed no block (issue #292).
+    """
+    if final_ll is None:
+        return "it reported no log-likelihood"
+    if not np.isfinite(final_ll):
+        return f"its final LL is {final_ll}"
+    if final_ll == 0.0:
+        return "its final LL is exactly 0, so it processed no block of data"
+    return None
+
+
 def run_fortran_amica(
     data: np.ndarray,
     params: Dict,
@@ -271,6 +306,9 @@ def run_fortran_amica(
     native engine (see :func:`default_reference_binary`), which is seedable and
     therefore reproducible; pass ``LEGACY_BINARY`` for the bundled macOS x86_64
     fixture instead.
+
+    Returns ``None``, after printing why, when the binary is missing, fails,
+    or ends degenerate (see :func:`reference_ll_failure`).
     """
     if binary_path is None:
         binary_path = default_reference_binary()
@@ -301,6 +339,12 @@ def run_fortran_amica(
     # seed and max_threads are pinned, not taken from params: an unseeded or
     # multi-threaded reference run is not reproducible (issue #228), which makes
     # any comparison against it a comparison with a random draw.
+    max_threads = 1
+    # What the binary will read: params where they set it, else the template.
+    template = dict(ln.split(None, 1) for ln in param_lines if len(ln.split()) > 1)
+    field_dim = params.get("field_dim", template["field_dim"])
+    n_samples = int(field_dim[0] if isinstance(field_dim, list) else field_dim)
+    block_size = int(params.get("block_size", template["block_size"]))
     write_fortran_param_file(
         param_lines,
         working_param_file,
@@ -309,7 +353,8 @@ def run_fortran_amica(
             "files": "./eeglab_data.fdt",
             "outdir": "./fortran_output/",
             "seed": int(seed),
-            "max_threads": 1,
+            "max_threads": max_threads,
+            "block_size": clamp_fortran_block_size(block_size, n_samples, max_threads),
         },
     )
 
@@ -363,6 +408,7 @@ def run_fortran_amica(
     # Parse results. runtime_s is the binary's wall-clock (single-threaded, per
     # the max_threads pin above), process start-up included.
     results = {"runtime_s": runtime_s}
+    final_ll: Optional[float] = None
 
     # Read convergence info from output
     out_file = fortran_output / "out.txt"
@@ -379,9 +425,14 @@ def run_fortran_amica(
                     iter_num = int(parts[1])
                     ll_idx = parts.index("LL") if "LL" in parts else -1
                     if ll_idx > 0 and ll_idx + 2 < len(parts):
-                        ll_value = float(parts[ll_idx + 2])
+                        final_ll = float(parts[ll_idx + 2])
                         results["final_iter"] = iter_num
-                        results["final_ll"] = ll_value
+                        results["final_ll"] = final_ll
+
+    failure = reference_ll_failure(final_ll)
+    if failure is not None:
+        print(f"Fortran AMICA run is degenerate: {failure}. Skipping comparison.")
+        return None
 
     # Load mixing matrix W (unmixing weights)
     W_file = fortran_output / "W"
