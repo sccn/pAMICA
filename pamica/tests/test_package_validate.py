@@ -154,8 +154,19 @@ def test_harness_runs_from_the_wheel(wheel, tmp_path):
         "PAMICA_NATIVE_BINARY": str(tmp_path / "no-such-binary"),
     }
 
-    where = _run(["-c", "import pamica.validate as v; print(v.__file__)"], cwd, **env)
-    assert Path(where.stdout.strip()).is_relative_to(site), where.stderr
+    # An editable install answers for any pamica module the wheel lacks, so check
+    # that every one the harness loads came from the wheel.
+    code = (
+        "import sys, pamica.validate\n"
+        "for name, module in sys.modules.items():\n"
+        "    if name.split('.')[0] == 'pamica': print(name, module.__file__)"
+    )
+    loaded = _run(["-c", code], cwd, **env)
+    assert loaded.returncode == 0, loaded.stderr
+    origin = dict(line.split(maxsplit=1) for line in loaded.stdout.splitlines())
+    assert {"pamica.validate", "pamica.sample_data"} <= set(origin)
+    outside = {n: p for n, p in origin.items() if not Path(p).is_relative_to(site)}
+    assert outside == {}
 
     argv = ["-m", "pamica.validate", "--max-iter", "1", "--output-dir", "out"]
     result = _run(argv, cwd, **env)
