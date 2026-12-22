@@ -1,0 +1,166 @@
+"""The packaged sample data and ``python -m pamica.validate`` (issue #363).
+
+The wheel ships the sample EEG recording and its parameter files, so the
+validation harness runs from an installed pamica; the 13.7 MB reference binary
+stays in the source repository. The wheel tests build the real wheel from a copy
+of the source tree (``uv build``) and run the harness from its unpacked files.
+"""
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from importlib.resources import files
+from pathlib import Path
+
+import pytest
+
+import pamica.validate as validate
+
+ROOT = Path(__file__).resolve().parents[2]
+WRAPPER = ROOT / "validate_implementations.py"
+SAMPLE_FILES = {
+    "ATTRIBUTION.md",
+    "eeglab_data.fdt",
+    "eeglab_data.set",
+    "input.param",
+    "sample_params.json",
+}
+MAX_WHEEL_BYTES = 6_000_000
+
+
+def _run(args, cwd, **env):
+    return subprocess.run(
+        [sys.executable, *map(str, args)],
+        cwd=cwd,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+# --- the module and its compatibility wrapper --------------------------------
+
+
+def test_sample_data_is_a_package_resource():
+    sample = files("pamica.sample_data")
+    for name in SAMPLE_FILES:
+        assert sample.joinpath(name).is_file(), name
+    # 32 channels x 30504 samples of float32.
+    assert len(sample.joinpath("eeglab_data.fdt").read_bytes()) == 32 * 30504 * 4
+    data, params = validate.load_sample_data()
+    assert data.shape == (32, 30504) == (params["data_dim"], params["field_dim"][0])
+
+
+def test_module_help(tmp_path):
+    result = _run(["-m", "pamica.validate", "--help"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: python -m pamica.validate ")
+    for flag in ("--backend", "--skip-fortran", "--native-engine", "--fortran-binary"):
+        assert flag in result.stdout
+
+
+def test_wrapper_script_runs_the_same_cli(tmp_path):
+    result = _run([WRAPPER, "--help"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: validate_implementations.py ")
+    assert "--backend" in result.stdout
+
+
+def test_wrapper_reexports_the_harness():
+    """Every public name, and the two private ones other code in the repository
+    imports, is still importable from ``validate_implementations`` and is the
+    packaged object rather than a copy."""
+    spec = importlib.util.spec_from_file_location("wrapper_under_test", WRAPPER)
+    assert spec is not None and spec.loader is not None
+    wrapper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wrapper)
+
+    public = [name for name in vars(validate) if not name.startswith("_")]
+    assert {"main", "run_backend", "run_fortran_amica", "LEGACY_BINARY"} <= set(public)
+    for name in [*public, "_NG_PARAMS", "_run_wrapper_amica"]:
+        assert getattr(wrapper, name) is getattr(validate, name), name
+
+
+def test_accepted_keys_without_the_fortran_source(tmp_path, monkeypatch):
+    """A wheel has no ``amica15.f90``; the keyword tables then give the same set
+    as the source, so unsupported settings are still reported."""
+    if not validate._REFERENCE_SOURCE.exists():
+        pytest.skip("no bundled amica15.f90 to compare against")
+    parsed = validate.fortran_accepted_keys()
+    monkeypatch.setattr(validate, "_REFERENCE_SOURCE", tmp_path / "amica15.f90")
+    assert validate.fortran_accepted_keys() == parsed
+
+
+# --- the wheel ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def wheel(tmp_path_factory):
+    """The wheel ``uv build`` makes from a copy of the source tree, so that
+    setuptools leaves its ``build/`` directory out of the repository."""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not on PATH")
+    if not (ROOT / "pyproject.toml").exists():
+        pytest.skip("not a source checkout")
+    src = tmp_path_factory.mktemp("wheel_src")
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copy(ROOT / name, src / name)
+    shutil.copytree(
+        ROOT / "pamica", src / "pamica", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    # Present in the source tree, so its absence from the wheel means something.
+    assert (src / "pamica" / "sample_data" / "amica15mac").exists()
+
+    out = tmp_path_factory.mktemp("wheel_dist")
+    build = subprocess.run(
+        [uv, "build", "--wheel", "--out-dir", str(out), str(src)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert build.returncode == 0, build.stderr
+    (path,) = out.glob("*.whl")
+    return path
+
+
+def test_wheel_ships_the_sample_without_the_binary(wheel):
+    with zipfile.ZipFile(wheel) as archive:
+        names = set(archive.namelist())
+    assert "pamica/validate.py" in names
+    assert not [name for name in names if "amica15mac" in name]
+    prefix = "pamica/sample_data/"
+    shipped = {n.removeprefix(prefix) for n in names if n.startswith(prefix)}
+    assert shipped == SAMPLE_FILES | {"__init__.py"}
+    assert wheel.stat().st_size < MAX_WHEEL_BYTES
+
+
+def test_harness_runs_from_the_wheel(wheel, tmp_path):
+    """The harness end to end from the wheel's files alone: it fits the packaged
+    sample, and with no reference binary to be found it says so and still
+    reports the backend."""
+    site = tmp_path / "site"
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(site)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    env = {
+        "PYTHONPATH": str(site),
+        # An override naming no file makes the resolver raise without a download.
+        "PAMICA_NATIVE_BINARY": str(tmp_path / "no-such-binary"),
+    }
+
+    where = _run(["-c", "import pamica.validate as v; print(v.__file__)"], cwd, **env)
+    assert Path(where.stdout.strip()).is_relative_to(site), where.stderr
+
+    argv = ["-m", "pamica.validate", "--max-iter", "1", "--output-dir", "out"]
+    result = _run(argv, cwd, **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Loaded data: (32, 30504)" in result.stdout
+    assert "installation has no amica15mac fallback" in result.stdout
+    assert "Skipping Fortran comparison" in result.stdout
+    assert (cwd / "out" / "validation_report.txt").exists()
