@@ -8,6 +8,15 @@ Each release's section is also its note on the
 
 ## Unreleased
 
+!!! warning "Default results change for float32 fits and do_sphere=False"
+    Two changes alter results without any change to your code.
+    A float32 fit, on MLX or with `dtype=torch.float32`, no longer stops early on float32 rounding error (issue #362, pull request #394).
+    A long fit can therefore run more iterations and end at a different log-likelihood; `float32_ll_tol=0` restores the earlier stopping rule.
+    A fit with `do_sphere=False` now divides each channel by its standard deviation on the PyTorch, NumPy and MLX backends (issue #328, pull request #393).
+    Refit such a model before comparing it with earlier results.
+    The float32 change leaves float64 fits bit-identical, and the `do_sphere` change leaves sphered fits, the default, unchanged.
+    The details are under [float32 fits](#float32-fits) and [Fitting follows the reference](#fitting-follows-the-reference).
+
 ### Fitting follows the reference
 
 **Behavior change: `do_sphere=False` now divides each channel by its standard deviation, on the PyTorch, NumPy and MLX backends.**
