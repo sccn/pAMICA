@@ -1,9 +1,8 @@
 # Third-Party Notices
 
-pamica is BSD-3-Clause (see `LICENSE`). This file lists source code ported
-into the package from third-party projects under other licenses, and
-reproduces the license text required by each, per that license's
-redistribution terms.
+pamica is licensed under the Berkeley Software Distribution (BSD) 3-Clause license (see `LICENSE`).
+This file lists source code ported into the package from third-party projects under other licenses, and reproduces the license text required by each, per that license's redistribution terms.
+It also covers third-party code that the repository includes or the release binaries contain, such as the Fortran reference for Adaptive Mixture Independent Component Analysis (AMICA).
 
 ## MIR (Mutual Information Reduction) metric
 
@@ -194,6 +193,47 @@ reproduced below, as required by Section 4(a) of that license.
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
+
+## Reference AMICA (sccn/amica)
+
+The repository includes Fortran reference sources derived from the upstream [`sccn/amica`](https://github.com/sccn/amica) repository of the Swartz Center for Computational Neuroscience (SCCN) at UC San Diego.
+That repository is licensed under the Berkeley Software Distribution (BSD) 2-Clause license, reproduced below.
+The license requires source redistributions to retain its copyright notice, conditions and disclaimer, and binary redistributions to reproduce them in the documentation or other materials provided with the distribution.
+The notice covers the following files and artifacts:
+
+- The Fortran sources `pamica/amica15.f90`, `pamica/amica15_header.f90`, `pamica/amica17.f90`, `pamica/amica17_header.f90` and `pamica/funmod2.f90`.
+  None of them carries a license header of its own.
+- `pamica/sample_data/amica15mac`, the reference binary compiled from that source for macOS x86_64.
+- `pamica/sample_data/loadmodout15.m`, the AMICA output reader from the same repository.
+- The prebuilt native AMICA binaries attached to each GitHub release, which `.github/workflows/release-binaries.yml` builds from `amica15.f90`, `amica15_header.f90` and `funmod2.f90` with the recipe in `native/`.
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2015-2020, Jason Palmer and contributors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Libraries linked into the native binaries
 
