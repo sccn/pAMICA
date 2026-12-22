@@ -1,6 +1,6 @@
 # Native AMICA build (dependency-free, portable)
 
-Builds the AMICA Fortran reference (`amica15.f90` + `funmod2.f90`) into a
+Builds the Adaptive Mixture Independent Component Analysis (AMICA) Fortran reference (`amica15.f90`, `amica15_header.f90` + `funmod2.f90`) into a
 self-contained binary with **no MPI runtime, no MKL, and no vendor math library**,
 so it can be shipped as a release asset and run on any supported platform (macOS,
 Linux x64/arm64, Windows x64/arm64) without the user installing a toolchain.
@@ -53,6 +53,41 @@ runner (inside a container for Linux), and attaches the checksummed binaries to 
 | linux-arm64 | ubuntu-24.04-arm, in a `rockylinux:8` container | static OpenBLAS | as above |
 | windows-x64 | windows-latest (MSYS2 MINGW64) | static OpenBLAS | `-static` (no MSYS2 DLLs) |
 | windows-arm64 | windows-11-arm (MSYS2 CLANGARM64) | static OpenBLAS | `-static`; experimental |
+
+### License notices
+
+The release binaries are the AMICA Fortran reference built by the recipe above, so they carry the license notice of AMICA and the notices of the libraries they link.
+The AMICA sources are licensed under the Berkeley Software Distribution (BSD) 2-Clause license, which requires its copyright notice and conditions to accompany each binary redistribution.
+The notice is reproduced below.
+The OpenBLAS and GCC runtime notices are in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2015-2020, Jason Palmer and contributors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ### The Linux glibc floor
 
