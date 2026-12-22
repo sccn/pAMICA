@@ -1191,7 +1191,7 @@ wheels = [
 
 [[package]]
 name = "pamica"
-version = "0.4.1.dev10"
+version = "0.4.1.dev11"
 source = { editable = "." }
 dependencies = [
     { name = "json5" },
