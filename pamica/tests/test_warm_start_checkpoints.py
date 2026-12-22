@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -29,7 +30,11 @@ import pytest
 import torch
 
 from pamica import AMICA
-from pamica.initialization import warm_start_params
+from pamica.initialization import (
+    load_init_state,
+    read_state_file,
+    warm_start_params,
+)
 from pamica.tests.pre_change import load_pre_change_package
 from pamica.torch_impl.core import AMICATorchNG
 from pamica.torch_impl.utils import load_eeglab_data
@@ -289,6 +294,8 @@ def _refusals(state: dict) -> Dict[str, Any]:
     p = {name: _array(value) for name, value in state["params"].items()}
     nan_mu, zero_A, wild = p["mu"].copy(), p["A"].copy(), p["comp_list"].copy()
     nan_mu[0, 3], zero_A[5], wild[0, 0] = np.nan, 0.0, NW
+    nan_sphere = p["sphere"].copy()
+    nan_sphere[2, 2] = np.nan
     no_rho = {**state, "params": {k: v for k, v in p.items() if k != "rho"}}
     return {
         "channels": (state, dict(n=30, n_comps=30), r"32 channel.*this fit has 30"),
@@ -306,13 +313,35 @@ def _refusals(state: dict) -> Dict[str, Any]:
             "expected integers",
         ),
         "version": ({**state, "format_version": 2}, {}, "format_version 2"),
+        "float-version": (
+            {**state, "format_version": 4.0},
+            {},
+            "must be an integer, got 4.0",
+        ),
+        "list-version": (
+            {**state, "format_version": [4]},
+            {},
+            r"must be an integer, got \[4\]",
+        ),
+        # True == 1, the NumPy state's own version.
+        "bool-version": (
+            {**state, "backend": "numpy", "format_version": True},
+            {},
+            "must be an integer, got True",
+        ),
+        "nan-sphere": (
+            _edited(state, sphere=nan_sphere),
+            {},
+            "sphere has non-finite values",
+        ),
     }
 
 
 @pytest.mark.parametrize(
     "case",
     ["channels", "models", "mixtures", "family", "missing", "shape", "nan"]
-    + ["singular", "ids", "float-ids", "version"],
+    + ["singular", "ids", "float-ids", "version"]
+    + ["float-version", "list-version", "bool-version", "nan-sphere"],
 )
 def test_an_unusable_state_is_refused_by_name(half, case):
     fitted = half("torch")
@@ -322,6 +351,59 @@ def test_an_unusable_state_is_refused_by_name(half, case):
         warm_start_params(
             state, sphere=_array(fitted.sphere), owner="test", **{**fit, **changes}
         )
+
+
+@pytest.mark.parametrize("section", ["config", "params"])
+def test_a_state_needs_its_config_and_params_as_dicts(half, section):
+    """Without its config a PyTorch state would be taken for an MLX one."""
+    state = half("torch").state_dict()
+    absent = {name: value for name, value in state.items() if name != section}
+    with pytest.raises(ValueError, match=rf"missing \['{section}'\]"):
+        load_init_state(absent, n_restarts=1, owner="test")
+    for value in (None, [1, 2]):
+        with pytest.raises(ValueError, match=rf"its {section} is a \w+, not a dict"):
+            load_init_state({**state, section: value}, n_restarts=1, owner="test")
+
+
+@pytest.fixture(scope="module")
+def two_model_state(X) -> dict:
+    return _fit("torch", X, 2, n_models=2).state_dict()
+
+
+def _legacy_layout(state: dict, backend: str) -> dict:
+    """``state`` as ``backend`` stored it before issue #334, ``A`` by columns.
+
+    An MLX state differs from a PyTorch one only in its version and in having no
+    ``dtype`` in its config, so both layouts run without MLX.
+    """
+    A, comp_list = (_array(state["params"][name]) for name in ("A", "comp_list"))
+    columns = np.empty(A.shape[::-1])
+    for ids in comp_list.T:
+        columns[:, ids] = A[ids, :]
+    config = dict(state["config"])
+    if backend == "mlx":
+        del config["dtype"]
+    version = {"torch": 3, "mlx": 1}[backend]
+    return {**_edited(state, A=columns), "config": config, "format_version": version}
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_a_legacy_column_state_is_converted(X, two_model_state, backend):
+    legacy = _legacy_layout(two_model_state, backend)
+    assert legacy["params"]["A"].shape == (NW, 2 * NW)
+    from_legacy = _fit("torch", X, 3, n_models=2, init_state=legacy)
+    from_rows = _fit("torch", X, 3, n_models=2, init_state=two_model_state)
+    assert _ll(from_legacy) == _ll(from_rows)
+    _assert_same_params(from_legacy, from_rows)
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_a_merged_legacy_column_state_is_refused(X, two_model_state, backend):
+    legacy = _legacy_layout(two_model_state, backend)
+    merged = _array(legacy["params"]["comp_list"])
+    merged[0, 1] = merged[0, 0]
+    with pytest.raises(ValueError, match=r"merged 1 component.*Refit it"):
+        _fit("torch", X, 1, n_models=2, init_state=_edited(legacy, comp_list=merged))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -353,6 +435,26 @@ def test_a_refused_init_state_leaves_no_usable_model(X, half, backend):
     for output in (model.state_dict, lambda: model.transform(X)):
         with pytest.raises(RuntimeError, match="Refusing to"):
             output()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_refused_init_state_clears_the_earlier_fits_record(X, half, backend):
+    model = _model(backend, 3, do_reject=True, rejstart=2, maxrej=1)
+    _run(model, backend, X, 3, **({} if backend == "numpy" else {"mir_step": 1}))
+    histories = ["_component_nd"]
+    histories += ["ll", "nd"] if backend == "numpy" else ["ll_history", "nd_history"]
+    if backend != "numpy":
+        histories.append("mir_history_")
+    assert model.numrej == 1 and all(len(getattr(model, h)) for h in histories)
+
+    bad = _edited(half("torch").state_dict(), gm=np.ones(2))
+    with pytest.raises(ValueError, match="gm has shape"):
+        _run(model, backend, X, 3, init_state=bad)
+    assert {name: len(getattr(model, name)) for name in histories} == dict.fromkeys(
+        histories, 0
+    )
+    assert model.numrej == 0
+    assert getattr(model, "n_newton_fallbacks", 0) == 0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -445,6 +547,9 @@ def test_wrapper_takes_writestep_from_a_params_file(X, tmp_path, caplog):
     fit(checkpoint_dir=tmp_path / "call", writestep=15)
     assert _names(tmp_path / "call") == ["checkpoint_iter_000015.pt"]
     assert "'writestep'" in fit()
+    # Given to the call, it is a known setting that lacks only its directory.
+    text = fit(writestep=10)
+    assert "no checkpoints will be written" in text and "'writestep'" not in text
 
 
 @pytest.mark.parametrize("backend", list(SUFFIX))
@@ -516,6 +621,86 @@ def test_checkpoint_settings_are_checked_before_the_fit(X, backend, tmp_path, ca
             _fit(backend, X, 1, **half_set)
         assert "no checkpoints will be written" in caplog.text
     assert not (tmp_path / "x").exists() and not (tmp_path / "y").exists()
+
+
+def _write_npz(path: Path, state: dict, **changes: Any) -> Path:
+    """``state`` in ``AMICAMLXNG.save``'s file format, without needing MLX."""
+    entries: Dict[str, Any] = {
+        "format_version": 2,
+        "config": json.dumps({"n_models": 1, "n_mix": 3}),
+        "extra": json.dumps({}),
+        **{name: _array(value) for name, value in state["params"].items()},
+        **changes,
+    }
+    np.savez_compressed(path, **entries)
+    return path
+
+
+def test_a_corrupt_npz_is_refused_by_name(half, tmp_path):
+    """By ``init_state`` and ``AMICA.load`` alike: both read the file here."""
+    state = half("torch").state_dict()
+    good = _write_npz(tmp_path / "good.npz", state)
+    np.testing.assert_array_equal(
+        read_state_file(good)["params"]["A"], _array(state["params"]["A"])
+    )
+    raw = good.read_bytes()
+    flipped = bytearray(raw)
+    middle = len(raw) // 2
+    flipped[middle : middle + 64] = bytes(64)
+    contents = {
+        "empty": b"",
+        "not-a-zip": b"not a zip archive",
+        "truncated": raw[: len(raw) // 2],
+        "damaged-member": bytes(flipped),
+    }
+    paths = []
+    for name, content in contents.items():
+        paths.append(tmp_path / f"{name}.npz")
+        paths[-1].write_bytes(content)
+    paths.append(_write_npz(tmp_path / "bad-json.npz", state, config="{"))
+    paths.append(_write_npz(tmp_path / "number.npz", state, config=np.array(3.0)))
+    for path in paths:
+        for read in (read_state_file, lambda p: AMICA.load(str(p))):
+            with pytest.raises(ValueError, match=f"cannot read.*{path.name}"):
+                read(path)
+
+
+def test_a_file_that_holds_no_state_is_refused_by_name(half, tmp_path):
+    state = half("torch").state_dict()
+    path = tmp_path / "listed.pt"
+    torch.save([1, 2], path)
+    with pytest.raises(ValueError, match=r"listed\.pt does not hold an AMICA state"):
+        read_state_file(path)
+    with pytest.raises(ValueError, match=r"listed\.pt'.*holds a list"):
+        AMICA.load(str(path))
+
+    no_n_mix = {k: v for k, v in state["config"].items() if k != "n_mix"}
+    for config, message in (
+        ([1, 2], "its config is a list"),
+        (no_n_mix, r"missing \['n_mix'\]"),
+        ({}, r"missing \['n_models', 'n_mix'\]"),
+    ):
+        path = tmp_path / "config.pt"
+        torch.save({**state, "config": config}, path)
+        with pytest.raises(ValueError, match=rf"config\.pt'.*{message}"):
+            AMICA.load(str(path))
+        path = _write_npz(tmp_path / "config.npz", state, config=json.dumps(config))
+        with pytest.raises(ValueError, match=rf"config\.npz'.*{message}"):
+            AMICA.load(str(path))
+
+
+def test_a_saved_numpy_state_starts_a_fit_but_is_not_a_model(X, half, tmp_path):
+    """It has a PyTorch state's sections, so it must not be loaded as one."""
+    state = half("numpy").state_dict()
+    params = {name: torch.from_numpy(v) for name, v in state["params"].items()}
+    extra = {k: v for k, v in state["extra"].items() if k != "component_nd_history"}
+    path = tmp_path / "numpy.pt"
+    torch.save({**state, "params": params, "extra": extra}, path)
+    with pytest.raises(ValueError, match=r"numpy\.pt' holds an AMICA_NumPy"):
+        AMICA.load(str(path))
+    assert _ll(_fit("numpy", X, 2, init_state=path)) == _ll(
+        _fit("numpy", X, 2, init_state=state)
+    )
 
 
 # --- defaults are untouched ---------------------------------------------------
