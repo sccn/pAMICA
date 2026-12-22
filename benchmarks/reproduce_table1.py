@@ -790,12 +790,12 @@ _TABLE1_HEADER = ["Regime", "Metric (dataset)", "Result (mean)"]
 def _latex_to_plain(cell: str) -> str:
     """Render a Table 1 cell for the terminal, e.g. ``$6\\times10^{-6}$`` as
     ``6e-6``. Raises on LaTeX it does not know rather than printing it garbled."""
-    text = re.sub(r"\\times\s*10\^\{([+-]?\d+)\}", r"e\1", cell)
+    text = re.sub(r"\s*\\times\s*10\^\{([+-]?\d+)\}", r"e\1", cell)
     text = re.sub(r"\\le\b\s*", "<= ", text)
     text = text.replace("$", "").replace("`", "")
     if re.search(r"[\\^{}]", text):
         raise ValueError(f"unsupported LaTeX in paper.md Table 1 cell: {cell!r}")
-    return text.strip()
+    return re.sub(r" {2,}", " ", text).strip()
 
 
 def load_paper_table1(paper_path: Path | None = None) -> dict[RowKey, str]:
@@ -809,13 +809,15 @@ def load_paper_table1(paper_path: Path | None = None) -> dict[RowKey, str]:
     table: dict[RowKey, str] = {}
     in_table = False
     for line in path.read_text(encoding="utf-8").splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        stripped = line.strip()
+        is_row = stripped.startswith("|")
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
         if not in_table:
-            in_table = cells == _TABLE1_HEADER
+            in_table = is_row and cells == _TABLE1_HEADER
             continue
-        if not line.startswith("|"):
+        if not is_row:
             break
-        if set(line) <= set("|-: "):
+        if all(re.fullmatch(r":?-+:?", c) for c in cells):
             continue
         if len(cells) != len(_TABLE1_HEADER):
             raise ValueError(f"{path}: malformed Table 1 row: {line!r}")

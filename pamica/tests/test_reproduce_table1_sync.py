@@ -104,6 +104,24 @@ def test_edited_cell_reaches_the_report(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("$6\\times10^{-6}$, both", "$6 \\times 10^{-6}$,  both"),
+        ("| Single | Log-likelihood gap", "  | Single | Log-likelihood gap"),
+        ("|---|---|---|\n| Single", "| :--- | :-: | ---: |\n| Single"),
+        (
+            "| Regime | Metric (dataset) |",
+            "Regime | Metric (dataset) | Result (mean)\n\n| Regime | Metric (dataset) |",
+        ),
+    ],
+    ids=["spaced-latex", "indented-row", "aligned-separator", "header-in-prose"],
+)
+def test_equivalent_markup_parses_the_same(tmp_path, old, new):
+    paper = _edited_paper(tmp_path, old, new)
+    assert table1.load_paper_table1(paper) == table1.load_paper_table1()
+
+
+@pytest.mark.parametrize(
     ("old", "new", "message"),
     [
         ("| Amari distance (bundled) |", "| Amari index |", "no result for"),
