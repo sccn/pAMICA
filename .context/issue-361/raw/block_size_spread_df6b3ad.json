@@ -1,0 +1,128 @@
+{
+ "settings": {
+  "iters": 40,
+  "rounds": 7,
+  "seed": 42
+ },
+ "package": "/private/tmp/w33_old",
+ "nice": 0,
+ "load_after": [
+  5.31640625,
+  9.166015625,
+  13.619140625
+ ],
+ "provenance": {
+  "commit": "1990161e5f1cb5e4957c66da5589f910e8d2a76c",
+  "package_tree": "46aa19c7e6794e2e2d9d0ca919d0a0de6c066b93",
+  "package_modified": false,
+  "host": "Darwin 27.3.0 arm64",
+  "torch": "2.12.1",
+  "numpy": "2.5.0",
+  "torch_threads": 10,
+  "mlx": "0.32.0"
+ },
+ "rows": [
+  {
+   "block_size": 512,
+   "backend": "torch-mps-f32",
+   "ms_per_iter": [
+    286.2,
+    202.3,
+    248.68,
+    230.68,
+    160.18,
+    138.23,
+    288.89
+   ],
+   "minimum": 138.23,
+   "median": 230.68,
+   "maximum": 288.89,
+   "final_ll": -3.4385650157928467
+  },
+  {
+   "block_size": 512,
+   "backend": "torch-cpu-f32",
+   "ms_per_iter": [
+    155.12,
+    149.88,
+    154.13,
+    146.92,
+    147.17,
+    151.01,
+    147.91
+   ],
+   "minimum": 146.92,
+   "median": 149.88,
+   "maximum": 155.12,
+   "final_ll": -3.4385671615600586
+  },
+  {
+   "block_size": 8192,
+   "backend": "torch-mps-f32",
+   "ms_per_iter": [
+    22.35,
+    23.27,
+    21.74,
+    25.24,
+    22.05,
+    24.24,
+    21.79
+   ],
+   "minimum": 21.74,
+   "median": 22.35,
+   "maximum": 25.24,
+   "final_ll": -3.438565969467163
+  },
+  {
+   "block_size": 8192,
+   "backend": "torch-cpu-f32",
+   "ms_per_iter": [
+    22.37,
+    22.27,
+    25.22,
+    22.36,
+    22.26,
+    22.32,
+    22.24
+   ],
+   "minimum": 22.24,
+   "median": 22.32,
+   "maximum": 25.22,
+   "final_ll": -3.438566207885742
+  },
+  {
+   "block_size": 30504,
+   "backend": "torch-mps-f32",
+   "ms_per_iter": [
+    18.4,
+    26.22,
+    41.55,
+    20.16,
+    23.73,
+    26.92,
+    33.98
+   ],
+   "minimum": 18.4,
+   "median": 26.22,
+   "maximum": 41.55,
+   "final_ll": -3.4385647773742676
+  },
+  {
+   "block_size": 30504,
+   "backend": "torch-cpu-f32",
+   "ms_per_iter": [
+    20.66,
+    19.07,
+    16.73,
+    17.49,
+    16.36,
+    21.07,
+    16.15
+   ],
+   "minimum": 16.15,
+   "median": 17.49,
+   "maximum": 21.07,
+   "final_ll": -3.4385619163513184
+  }
+ ]
+}
