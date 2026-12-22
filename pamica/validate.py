@@ -9,8 +9,12 @@ list; or ``all``) runs the bundled sample EEG with the same parameters as the
 reference run (``sample_params.json``, read through the shared canonical
 reader) and is compared against it with the same metrics: final
 log-likelihood, Hungarian-matched component correlation, mixing-matrix error
-and Amari distance. The default, ``torch``, prints exactly the report this
-harness has always printed.
+and Amari distance.
+
+The two sides draw their starting points from different generators, so that
+comparison includes the start-to-start spread. The harness therefore also runs
+the reference once from pamica's own initial state and reports that shared-start
+comparison next to it (issue #359); ``--no-shared-start`` leaves it out.
 """
 
 import numpy as np
@@ -18,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
 import torch
 import inspect
@@ -36,6 +41,7 @@ from pamica.fortran_params import (
     PAMICA_KEY_TO_FORTRAN_KEY,
     read_params_file,
 )
+from pamica.native.seed_state import SeedState, seed_from_torch, write_seed_files
 from pamica.numpy_impl.core import _CANONICAL_TO_NUMPY_KEY, _CONSUMED_KEYS
 from pamica.torch_impl import AMICATorchNG
 from pamica.torch_impl.utils import load_eeglab_data
@@ -87,6 +93,16 @@ _HANDLED_KEYS = {
     "seed",
     "device",
 }
+
+
+# The spread of the reference's own final LL over its starting point: the standard
+# deviation over seeds 42 and 1-7 with the v0.3.3 native binary at this harness's
+# settings and SEED_SPREAD_ITERS iterations (issue #351,
+# .context/issue-351/raw/harness_gap_head.json). Reported as the scale of the
+# independent-start LL difference, for runs of that length only.
+SEED_SPREAD_LL_SD = 2.6e-4
+SEED_SPREAD_ITERS = 100
+SEED_SPREAD_SEEDS = 8
 
 
 def set_all_seeds(seed: int):
@@ -330,8 +346,14 @@ def run_fortran_amica(
     output_dir: Path,
     seed: int,
     binary_path: Optional[Path] = None,
+    initial_state: Optional[SeedState] = None,
 ) -> Optional[Dict]:
     """Run the AMICA reference binary and collect results.
+
+    With ``initial_state`` the binary loads that state (see :func:`shared_start_state`)
+    in place of drawing its own from ``seed``; every other setting is the same.
+    The run's files are in ``output_dir / "fortran_run"``, or
+    ``"fortran_run_shared_start"`` with ``initial_state``.
 
     ``binary_path`` selects which reference binary to run. It defaults to the
     native engine (see :func:`default_reference_binary`), which is seedable and
@@ -352,7 +374,9 @@ def run_fortran_amica(
         return None
 
     # Create a temporary working directory for Fortran
-    fortran_dir = output_dir / "fortran_run"
+    fortran_dir = output_dir / (
+        "fortran_run" if initial_state is None else "fortran_run_shared_start"
+    )
     fortran_dir.mkdir(exist_ok=True)
 
     # Copy the sample data file to working directory
@@ -376,6 +400,11 @@ def run_fortran_amica(
     field_dim = params.get("field_dim", template["field_dim"])
     n_samples = int(field_dim[0] if isinstance(field_dim, (list, tuple)) else field_dim)
     block_size = int(params.get("block_size", template["block_size"]))
+    load: Dict[str, object] = {}
+    if initial_state is not None:
+        indir = fortran_dir / "init"
+        indir.mkdir(exist_ok=True)
+        load = {"indir": "./init", **write_seed_files(initial_state, indir)}
     write_fortran_param_file(
         param_lines,
         working_param_file,
@@ -386,15 +415,24 @@ def run_fortran_amica(
             "seed": int(seed),
             "max_threads": max_threads,
             "block_size": clamp_fortran_block_size(block_size, n_samples, max_threads),
+            **load,
         },
     )
 
     # Create output directory
     fortran_output = fortran_dir / "fortran_output"
     fortran_output.mkdir(exist_ok=True)
+    # The binary can stop with status 0 before writing anything, so what an
+    # earlier run left in a reused output directory must not be read back.
+    for name in ("out.txt", "W", "A"):
+        (fortran_output / name).unlink(missing_ok=True)
 
     # Run Fortran binary
-    print("Running Fortran AMICA...")
+    print(
+        "Running Fortran AMICA..."
+        if initial_state is None
+        else "Running Fortran AMICA from pamica's initial state (shared start)..."
+    )
     original_dir = os.getcwd()
     try:
         # Change to working directory to run
@@ -420,12 +458,21 @@ def run_fortran_amica(
         # has no `case default`, so it ignores the keyword in silence and
         # re-randomizes instead. Detect that rather than reporting a comparison
         # against a random draw as if it were controlled (issue #228).
-        if "seed =" not in result.stdout:
+        # A loaded start leaves nothing to draw, so the seed has no effect there.
+        if initial_state is None and "seed =" not in result.stdout:
             print(
                 f"WARNING: {binary_path} did not acknowledge the seed, so it "
                 "predates the seedable build. Its initialization is random per "
                 "run and this comparison is not controlled (issue #228)."
             )
+        # After a non-finite likelihood the binary draws a new A and starts over
+        # (amica15.f90:1021-1047, its spelling), which discards the loaded one.
+        if initial_state is not None and "Reinitializaing" in result.stdout:
+            print(
+                "Fortran AMICA restarted from its own draw, so the run no longer "
+                "shares pamica's start. Skipping the shared-start comparison."
+            )
+            return None
 
     except subprocess.TimeoutExpired:
         os.chdir(original_dir)
@@ -541,6 +588,26 @@ def _warn_ignored(params: Dict, applied: set, backend_class: str, short: str) ->
             f"ignored ({short} uses its own behavior): {ignored}. The Fortran run "
             "may honor them, so a parity comparison can differ."
         )
+
+
+def shared_start_state(data: np.ndarray, params: Dict, seed: int) -> SeedState:
+    """pamica's initial state for ``seed``, in the reference's layout.
+
+    Every backend draws the same start from a seed (MLX rounds it to float32),
+    so one reference run from this state serves the comparison with all of them.
+    """
+    kwargs = {k: v for k, v in params.items() if k in _NG_PARAMS}
+    kwargs.update(
+        n_models=params.get("num_models", 1),
+        n_mix=params.get("num_mix", 3),
+        seed=seed,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    model = AMICATorchNG(n_channels=data.shape[0], **kwargs)
+    model._preprocess(data)
+    model._initialize_parameters()
+    return seed_from_torch(model)
 
 
 def _run_wrapper_amica(backend: str, data: np.ndarray, params: Dict, seed: int) -> Dict:
@@ -835,8 +902,14 @@ def print_comparison_report(
     fortran_results: Optional[Dict],
     backend_results: Dict,
     label: str = "PyTorch",
+    shared_comparison: Optional[Dict] = None,
 ):
-    """Print a formatted comparison report for the backend labeled ``label``."""
+    """Print a formatted comparison report for the backend labeled ``label``.
+
+    ``shared_comparison`` is :func:`compare_results` against the reference run
+    from pamica's initial state; with it the report ends with the
+    starting-point section (:func:`print_start_context`).
+    """
     print("\n" + "=" * 70)
     print(f"VALIDATION REPORT: Fortran vs {label} AMICA")
     print("=" * 70)
@@ -913,7 +986,46 @@ def print_comparison_report(
     else:
         print("  ✓ Implementations produce comparable results")
 
+    if shared_comparison is not None:
+        print_start_context(comparison, shared_comparison)
+
     print("\n" + "=" * 70)
+
+
+def seed_spread_note(max_iter: int) -> Optional[str]:
+    """The reference's recorded seed-to-seed LL spread, for a run of the length
+    it was measured at, else ``None``."""
+    if max_iter != SEED_SPREAD_ITERS:
+        return None
+    return (
+        f"The reference's own final LL has a standard deviation of "
+        f"{SEED_SPREAD_LL_SD:.1e} over {SEED_SPREAD_SEEDS} seeds (recorded at "
+        f"{SEED_SPREAD_ITERS} iterations)."
+    )
+
+
+def print_start_context(comparison: Dict, shared_comparison: Dict) -> None:
+    """Print the independent-start and shared-start comparisons side by side."""
+    print("\n5. STARTING-POINT CONTEXT:")
+    print("-" * 40)
+    print(f"  {'':<20}{'Independent':>14}{'Shared start':>14}")
+    for name, key, spec in (
+        ("LL Difference", "ll_difference", ".2e"),
+        ("Mean Correlation", "mean_correlation", ".8f"),
+        ("Min Correlation", "min_correlation", ".8f"),
+        ("Amari Distance", "amari_distance", ".2e"),
+    ):
+        print(
+            f"  {name:<20}{_fmt(comparison.get(key), spec):>14}"
+            f"{_fmt(shared_comparison.get(key), spec):>14}"
+        )
+    print("\n  Independent: each side draws its own start, as in sections 1-4,")
+    print("  so the differences include the start-to-start spread.")
+    note = seed_spread_note(comparison["fortran_iters"])
+    if note is not None:
+        print(textwrap.indent(textwrap.fill(note, 66), "  "))
+    print("  Shared start: the reference runs from pamica's initial state, so")
+    print("  the differences come from the implementations.")
 
 
 def _fmt(value, spec: str) -> str:
@@ -952,6 +1064,28 @@ def format_parity_summary(
             f"{_fmt(comparison.get('min_correlation'), '.4f')} | "
             f"{_fmt(comparison.get('amari_distance'), '.4f')} | "
             f"{results['runtime_s']:.1f} |"
+        )
+    return "\n".join(lines)
+
+
+def format_shared_start_summary(rows: List[Tuple[str, Dict]]) -> str:
+    """One Markdown table row per backend against the shared-start reference run.
+
+    ``rows`` holds ``(backend name, comparison)`` pairs from
+    :func:`compare_results`.
+    """
+    lines = [
+        "| backend | abs. LL difference | mean matched corr | min matched corr "
+        "| Amari distance |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for name, comparison in rows:
+        lines.append(
+            f"| {_BACKEND_LABELS[name]} | "
+            f"{_fmt(comparison.get('ll_difference'), '.2e')} | "
+            f"{_fmt(comparison.get('mean_correlation'), '.8f')} | "
+            f"{_fmt(comparison.get('min_correlation'), '.8f')} | "
+            f"{_fmt(comparison.get('amari_distance'), '.2e')} |"
         )
     return "\n".join(lines)
 
@@ -1010,6 +1144,14 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
         help="Explicit path to the AMICA reference binary (overrides the "
         "native-engine resolution; ignored when --native-engine is given).",
     )
+    parser.add_argument(
+        "--shared-start",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Also run the reference from pamica's initial state and report "
+        "that comparison next to the independent-start one (on by default; one "
+        "extra reference run). Has no effect without a reference run.",
+    )
     return parser
 
 
@@ -1025,7 +1167,7 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
     parser = build_parser(prog)
     args = parser.parse_args(argv)
 
-    # The default run (no --backend) is exactly the historical torch-only run.
+    # The default run (no --backend) is the PyTorch report alone, no summary.
     backends = args.backend if args.backend is not None else ["torch"]
     if "mlx" in backends:
         reason = mlx_unavailable_reason()
@@ -1069,6 +1211,9 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
                 args.skip_fortran = True
         elif args.fortran_binary:
             fortran_binary = Path(args.fortran_binary)
+        elif not args.skip_fortran:
+            # Resolved once, so both reference runs use the same binary.
+            fortran_binary = default_reference_binary()
 
         # Run Fortran implementation (once, shared by every backend below)
         fortran_results = None
@@ -1077,27 +1222,59 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
                 data, params, output_dir, args.seed, binary_path=fortran_binary
             )
 
+        # Run it again from pamica's initial state (once, shared likewise)
+        shared_results = None
+        if fortran_results is not None and args.shared_start:
+            shared_results = run_fortran_amica(
+                data,
+                params,
+                output_dir,
+                args.seed,
+                binary_path=fortran_binary,
+                initial_state=shared_start_state(data, params, args.seed),
+            )
+            if shared_results is None:
+                print(
+                    "WARNING: the shared-start reference run failed; reporting "
+                    "the independent-start comparison only."
+                )
+
         rows = []
+        shared_rows = []
         for backend in backends:
             label = _BACKEND_LABELS[backend]
             results = run_backend(backend, data, params, output_dir, args.seed)
 
             # Compare results
             comparison = compare_results(fortran_results, results, label)
+            shared = None
+            if shared_results is not None:
+                shared = compare_results(shared_results, results, label)
+                shared_rows.append((backend, shared))
 
             # Print report
-            print_comparison_report(comparison, fortran_results, results, label)
+            print_comparison_report(comparison, fortran_results, results, label, shared)
 
             # Save comparison to file
             report_file = _report_file(output_dir, backend)
             with open(report_file, "w") as f, redirect_stdout(f):
-                print_comparison_report(comparison, fortran_results, results, label)
+                print_comparison_report(
+                    comparison, fortran_results, results, label, shared
+                )
 
             print(f"\nReport saved to: {report_file}")
             rows.append((backend, results, comparison))
 
         if args.backend is not None:
             summary = format_parity_summary(fortran_results, rows)
+            if fortran_results is not None and shared_rows:
+                note = seed_spread_note(fortran_results["final_iter"])
+                summary += (
+                    "\n\nEach side draws its own start above. "
+                    + (f"{note} " if note else "")
+                    + "Below, the reference runs from pamica's initial state:\n\n"
+                    + format_shared_start_summary(shared_rows)
+                )
             print(
                 "\nPARITY SUMMARY (seed={}, max_iter={}):".format(
                     args.seed, args.max_iter
