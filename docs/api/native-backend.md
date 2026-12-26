@@ -29,7 +29,7 @@ installed `sample_data`), runs the binary, and loads the result with
 `pamica.numpy_impl.load.AmicaOutput`). `n_models` and `n_mix` are friendly aliases;
 any Fortran `input.param` field (`max_iter`, `lrate`, `pdftype`, `do_newton`,
 ...) can be passed as a keyword. A collapsed fit (non-finite weights) is raised
-as a clear degenerate-fit error rather than an opaque SVD failure.
+as a `DegenerateFitError` rather than an opaque SVD failure.
 
 `threads` sets how many threads the binary runs with, for example `AMICANative(threads=4)`.
 The binary takes its thread count from `max_threads` in `input.param` and overrides `OMP_NUM_THREADS` with it,

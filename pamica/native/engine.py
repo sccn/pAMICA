@@ -20,6 +20,7 @@ from typing import Optional, Union
 
 import numpy as np
 
+from ..errors import DegenerateFitError
 from ..fortran_params import FORTRAN_TO_PAMICA_KEY
 from ..numpy_impl.load import AmicaOutput, loadmodout
 from . import resolver
@@ -299,7 +300,13 @@ class AMICANative:
 
     def fit(self, X: np.ndarray, **params: object) -> "AMICANative":
         """Run AMICA on ``X`` (shape ``(n_channels, n_samples)``) and store the
-        result as ``self.output_`` (an ``AmicaOutput``)."""
+        result as ``self.output_`` (an ``AmicaOutput``).
+
+        Raises :class:`~pamica.DegenerateFitError` if the binary wrote
+        non-finite weights. The binary reports no reason for that, so its
+        ``stop_reason`` is ``"nan_params"``, the PyTorch and MLX backends' name
+        for non-finite parameters. A binary that fails, or that writes no
+        weights or an empty file, raises a plain ``RuntimeError``."""
         X = np.asarray(X)
         if X.ndim != 2:
             raise ValueError(f"X must be 2-D (n_channels, n_samples); got {X.shape}")
@@ -353,14 +360,22 @@ class AMICANative:
             # loadmodout's pinv(W@S) would then fail with an opaque SVD error, so
             # detect it here and report it as the degenerate fit it is (cf. the
             # #50 degenerate-fit contract for the Python backends). An empty W
-            # (truncated write) is caught too -- an all-NaN check vacuously passes
-            # on a zero-length array.
+            # is a write that was cut off, which says nothing about the fit; it
+            # needs its own check, since all() of a zero-length array is True.
             w_raw = np.fromfile(outdir / "W")
-            if w_raw.size == 0 or not np.all(np.isfinite(w_raw)):
+            if w_raw.size == 0:
                 raise RuntimeError(
+                    "native AMICA wrote an empty 'W' file, so its output is "
+                    "incomplete. Check the free space in the temporary "
+                    "directory; stdout tail:\n"
+                    f"{proc.stdout[-2000:]}"
+                )
+            if not np.all(np.isfinite(w_raw)):
+                raise DegenerateFitError(
                     "native AMICA produced a degenerate fit (non-finite weights); "
                     "the run did not converge. Try more iterations, more data, or "
-                    "fewer models."
+                    "fewer models.",
+                    stop_reason="nan_params",
                 )
             self.output_ = loadmodout(outdir)
         return self

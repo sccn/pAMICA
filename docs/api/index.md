@@ -3,12 +3,14 @@
 The public import surface is stable:
 
 ```python
-from pamica import AMICA, AMICA_NumPy, AMICANative, AMICATorchNG
+from pamica import AMICA, AMICA_NumPy, AMICANative, AMICATorchNG, DegenerateFitError
 ```
 
 - **[`AMICA`](amica.md)**: the main scikit-learn-style interface.
   Wraps a natural-gradient EM backend: PyTorch by default, or MLX with `backend="mlx"`.
   Start here.
+- **[`DegenerateFitError`](amica.md)**: raised when a degenerate fit is asked for
+  output; carries the fit's `stop_reason`.
 - **[`AMICATorchNG`](torch-backend.md)**: the PyTorch natural-gradient EM
   backend (Fortran parity). The `AMICA` interface delegates to this class by default.
 - **[`pamica.metrics`](metrics.md)**: separation-quality metrics (`mir`,

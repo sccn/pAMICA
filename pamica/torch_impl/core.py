@@ -62,6 +62,7 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
+from ..errors import DegenerateFitError
 from ..initialization import (
     checkpoint_state,
     initial_beta,
@@ -2361,10 +2362,11 @@ class AMICATorchNG:
                 # marker before raising, same reasoning as
                 # _update_unmixing_matrices above.
                 self.stop_reason = restarts.ERROR_STOP_REASON
-                raise RuntimeError(
+                raise DegenerateFitError(
                     "The sphere holds non-finite values, so it has no "
                     "pseudo-inverse: the fit is degenerate. Check the input "
-                    "data for NaN/inf."
+                    "data for NaN/inf.",
+                    stop_reason=restarts.ERROR_STOP_REASON,
                 )
             self._sphere_pinv = torch.linalg.pinv(self.sphere)
         return self._sphere_pinv
@@ -3590,17 +3592,19 @@ class AMICATorchNG:
         callers using this backend directly.
         """
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: fit ended degenerate (stop_reason="
                 f"{self.stop_reason!r}), so the model holds non-finite "
                 f"parameters and would produce NaN output. Lower lrate, "
-                f"disable Newton, or check data conditioning, then refit."
+                f"disable Newton, or check data conditioning, then refit.",
+                stop_reason=self.stop_reason,
             )
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: parameters {nonfinite} hold "
-                f"non-finite values (stop_reason={self.stop_reason!r})."
+                f"non-finite values (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
 
     def _check_input_shape(self, X: np.ndarray) -> None:
@@ -4199,11 +4203,12 @@ class AMICATorchNG:
                 "write_amica_output requires a fitted model; call fit() first."
             )
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to write output for a degenerate model (stop_reason="
                 f"{self.stop_reason!r}): fit() hit a non-finite value at "
                 f"iteration {self.iteration}. Fix the instability (lower lrate, "
-                f"disable Newton, or check data conditioning) before writing."
+                f"disable Newton, or check data conditioning) before writing.",
+                stop_reason=self.stop_reason,
             )
         # Defense-in-depth, mirroring state_dict(): catch a non-finite
         # parameter even if stop_reason bookkeeping ever misses it. Also
@@ -4212,9 +4217,10 @@ class AMICATorchNG:
         # longer reach disk once this guard refuses the write outright.
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to write output for a model with non-finite "
-                f"parameters {nonfinite} (stop_reason={self.stop_reason!r})."
+                f"parameters {nonfinite} (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
 
         from ..numpy_impl.load import write_amicaout
@@ -4333,20 +4339,22 @@ class AMICATorchNG:
                 "AMICATorchNG.state_dict() requires a fitted model; call fit() first."
             )
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to serialize a degenerate model (stop_reason="
                 f"{self.stop_reason!r}): fit() hit a non-finite value at "
                 f"iteration {self.iteration}. Fix the instability (lower lrate, "
-                f"disable Newton, or check data conditioning) before saving."
+                f"disable Newton, or check data conditioning) before saving.",
+                stop_reason=self.stop_reason,
             )
         # Defense-in-depth: catch a non-finite parameter even if stop_reason
         # bookkeeping ever misses it (the codebase has known NaN-suppression
         # risks). isfinite on the integer comp_list is trivially all-True.
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to serialize a model with non-finite parameters "
-                f"{nonfinite} (stop_reason={self.stop_reason!r})."
+                f"{nonfinite} (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
         config = {
             "n_channels": self.n_channels,

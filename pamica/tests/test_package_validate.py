@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import pamica.validate as validate
+from pamica import DegenerateFitError
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "validate_implementations.py"
@@ -175,3 +176,13 @@ def test_harness_runs_from_the_wheel(wheel, tmp_path):
     assert "installation has no amica15mac fallback" in result.stdout
     assert "Skipping Fortran comparison" in result.stdout
     assert (cwd / "out" / "validation_report.txt").exists()
+
+
+def test_a_degenerate_numpy_run_raises_the_named_error(tmp_path):
+    """A learning rate this large makes a real fit diverge."""
+    data = validate.load_sample_data()[0][:, :4096]
+    params = {"data_dim": 32, "num_mix": 3, "max_iter": 5, "lrate": 1e50}
+    with pytest.raises(DegenerateFitError, match="ended degenerate") as caught:
+        validate.run_numpy_amica(data, params, tmp_path, seed=42)
+    assert caught.value.stop_reason is not None
+    assert caught.value.stop_reason in str(caught.value)

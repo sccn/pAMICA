@@ -112,6 +112,7 @@ from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
 from ..component_layout import rows_from_legacy_columns
+from ..errors import DegenerateFitError
 from ..initialization import (
     checkpoint_state,
     initial_beta,
@@ -1436,7 +1437,7 @@ class AMICAMLXNG:
                     # so that path does not depend on every raise site
                     # upstream doing this correctly.
                     self.stop_reason = restarts.ERROR_STOP_REASON
-                    raise RuntimeError(
+                    raise DegenerateFitError(
                         f"Singular unmixing matrix for model {h} at iteration "
                         f"{self.iteration}: cond(A[comp_list[:, {h}], :]) = "
                         f"{cond:.3e} exceeds the float32 threshold "
@@ -1444,7 +1445,8 @@ class AMICAMLXNG:
                         "would otherwise abort the process instead of "
                         "raising; #274). Likely a component collapse -- "
                         "consider re-seeding or a lower lrate."
-                        f"{nonfinite_note}"
+                        f"{nonfinite_note}",
+                        stop_reason=restarts.ERROR_STOP_REASON,
                     )
             wh = mx.linalg.inv(A_h, stream=_CPU)
             ws.append(wh)
@@ -2550,10 +2552,11 @@ class AMICAMLXNG:
                 # marker before raising, same reasoning as the #274 guard
                 # above and _choose_pdfs's invariant.
                 self.stop_reason = restarts.ERROR_STOP_REASON
-                raise RuntimeError(
+                raise DegenerateFitError(
                     "The sphere holds non-finite values, so it has no "
                     "pseudo-inverse: the fit is degenerate. Check the input "
-                    "data for NaN/inf."
+                    "data for NaN/inf.",
+                    stop_reason=restarts.ERROR_STOP_REASON,
                 )
             self._sphere_pinv = np.linalg.pinv(self._sphere_np)
         return self._sphere_pinv
@@ -3615,17 +3618,19 @@ class AMICAMLXNG:
         callers using this backend directly.
         """
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: fit ended degenerate (stop_reason="
                 f"{self.stop_reason!r}), so the model holds non-finite "
                 f"parameters and would produce NaN output. Lower lrate, "
-                f"disable Newton, or check data conditioning, then refit."
+                f"disable Newton, or check data conditioning, then refit.",
+                stop_reason=self.stop_reason,
             )
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: parameters {nonfinite} hold "
-                f"non-finite values (stop_reason={self.stop_reason!r})."
+                f"non-finite values (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
 
     def _check_input_shape(self, X: np.ndarray) -> None:
@@ -4208,12 +4213,13 @@ class AMICAMLXNG:
                 "write_amica_output requires a fitted model; call fit() first."
             )
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to write output for a degenerate model (stop_reason="
                 f"{self.stop_reason!r}): fit() hit a non-finite value "
                 f"at iteration {self.iteration}. Fix the instability (lower "
                 f"lrate, disable Newton, or check data conditioning) before "
-                f"writing."
+                f"writing.",
+                stop_reason=self.stop_reason,
             )
         # Defense-in-depth, mirroring state_dict(): catch a non-finite
         # parameter even if stop_reason bookkeeping ever misses it. Also
@@ -4222,9 +4228,10 @@ class AMICAMLXNG:
         # longer reach disk once this guard refuses the write outright.
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to write output for a model with non-finite "
-                f"parameters {nonfinite} (stop_reason={self.stop_reason!r})."
+                f"parameters {nonfinite} (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
 
         from ..numpy_impl.load import write_amicaout
@@ -4356,12 +4363,13 @@ class AMICAMLXNG:
                 "AMICAMLXNG.state_dict() requires a fitted model; call fit() first."
             )
         if self.stop_reason in self._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to serialize a degenerate model (stop_reason="
                 f"{self.stop_reason!r}): fit() hit a non-finite value "
                 f"at iteration {self.iteration}. Fix the instability (lower "
                 f"lrate, disable Newton, or check data conditioning) before "
-                f"saving."
+                f"saving.",
+                stop_reason=self.stop_reason,
             )
         # Defense-in-depth: catch a non-finite parameter even if stop_reason
         # bookkeeping ever misses it (the codebase has known NaN-suppression
@@ -4369,9 +4377,10 @@ class AMICAMLXNG:
         # all-True.
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to serialize a model with non-finite parameters "
-                f"{nonfinite} (stop_reason={self.stop_reason!r})."
+                f"{nonfinite} (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
         config = {
             "n_channels": self.n_channels,

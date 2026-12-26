@@ -421,7 +421,7 @@ factorization failed`), which no `try`/`except` around `fit` can catch.
 Issue #274 closed that gap: `_update_unmixing_matrices` now condition-checks
 each per-model matrix host-side (`np.linalg.cond`, cheap — the method already
 crosses to the CPU stream for `inv`/`slogdet` once per iteration) immediately
-before calling `inv`, and raises a catchable `RuntimeError` naming the model
+before calling `inv`, and raises a catchable `DegenerateFitError` naming the model
 index, iteration and condition number in its place. The threshold
 (`_INV_COND_THRESHOLD`, 1e12) is set empirically rather than from float32's
 ~1/eps precision-loss point (~8-17e6, depending on convention): isolated

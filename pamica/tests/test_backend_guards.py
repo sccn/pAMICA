@@ -24,6 +24,9 @@ fixed and tested together in one module rather than three:
    ``ValueError`` naming the payload, like every neighboring validation step
    in that method.
 
+A fourth section checks that every refusal of item 1 is a
+``DegenerateFitError`` carrying the model's ``stop_reason``.
+
 Real bundled sample EEG only (32 channels x 30504 frames), sliced to a few
 thousand samples and 2 iterations to keep fits fast -- these are guard/
 validation tests, not convergence tests (``.rules/testing.md``). Degenerate
@@ -34,6 +37,7 @@ poison one parameter entry with NaN, rather than trying to drive a real fit
 into divergence.
 """
 
+import pickle
 from pathlib import Path
 from typing import Callable, List, Tuple
 
@@ -41,6 +45,7 @@ import numpy as np
 import pytest
 import torch
 
+from pamica import DegenerateFitError
 from pamica.numpy_impl.core import AMICA as AMICA_NumPy
 from pamica.torch_impl import AMICATorchNG
 from pamica.torch_impl.utils import load_eeglab_data
@@ -329,3 +334,72 @@ def test_mlx_from_state_dict_missing_key_raises_value_error(real_data):
     with pytest.raises(ValueError, match="malformed AMICAMLXNG state") as excinfo:
         AMICAMLXNG.from_state_dict(bad_state)
     assert isinstance(excinfo.value.__cause__, TypeError)
+
+
+# ---------------------------------------------------------------------
+# Item 4: the refusals are a DegenerateFitError with the stop reason
+# ---------------------------------------------------------------------
+
+
+def _refusal(call: Callable) -> DegenerateFitError:
+    """The error ``call`` raises, which must be the named class itself."""
+    with pytest.raises(RuntimeError) as caught:
+        call()
+    assert type(caught.value) is DegenerateFitError
+    return caught.value
+
+
+@pytest.mark.parametrize("found_by", ["stop_reason", "parameters"])
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_refusals_carry_the_stop_reason(backend, found_by, real_data, tmp_path):
+    m, _ = _build(backend, real_data, tmp_path)
+    if found_by == "parameters":
+        m.stop_reason = "max_iter reached" if backend == "numpy" else "max_iter"
+        _poison_a00(backend, m)
+    elif backend == "numpy":
+        m.converged = False
+        m.stop_reason = AMICA_NumPy._NONFINITE_LL_REASON
+    else:
+        m.stop_reason = "nan_ll"
+
+    outdir = tmp_path / "refused"
+    calls = [lambda: m.transform(real_data), m.state_dict]
+    if backend != "numpy":  # NumPy writes its output during the fit
+        calls.append(lambda: m.write_amica_output(outdir))
+    for call in calls:
+        error = _refusal(call)
+        assert error.stop_reason == m.stop_reason
+        assert m.stop_reason in str(error)
+    assert not outdir.exists()
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_nonfinite_sphere_carries_the_stop_reason(backend, real_data, tmp_path):
+    m, _ = _build(backend, real_data, tmp_path)
+    if backend == "mlx":
+        m._sphere_np = np.full_like(m._sphere_np, np.nan)
+    else:
+        m.sphere[0, 0] = float("nan")
+    if backend == "numpy":  # torch and MLX set their own when they raise
+        m.stop_reason = "max_iter reached"
+    m._sphere_pinv = None
+    error = _refusal(m._pinv_sphere)
+    assert "the fit is degenerate" in str(error)
+    assert m.stop_reason is not None and error.stop_reason == m.stop_reason
+
+
+def test_a_singular_unmixing_matrix_on_mlx_carries_the_stop_reason(real_data):
+    m = _fit_mlx(real_data)
+    a = np.array(m.A)
+    a[:, 1] = a[:, 0]
+    m.A = _mlx_core().mx.array(a)
+    error = _refusal(m._update_unmixing_matrices)
+    assert "Singular unmixing matrix" in str(error)
+    assert error.stop_reason == m.stop_reason == "restart_error"
+
+
+def test_the_error_survives_pickling():
+    """As when a worker process hands it back."""
+    error = pickle.loads(pickle.dumps(DegenerateFitError("refused", "nan_ll")))
+    assert type(error) is DegenerateFitError
+    assert (str(error), error.stop_reason) == ("refused", "nan_ll")

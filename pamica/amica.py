@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Union
 import numpy as np
 import torch
 
+from .errors import DegenerateFitError
 from .initialization import read_state_file
 from .torch_impl import AMICATorchNG
 
@@ -467,6 +468,9 @@ class AMICA:
         self.restart_seeds_ = []
         self.restart_lls_ = []
         self.restart_stop_reasons_ = []
+        # The stop reason of a backend whose fit() raised, which is never
+        # published as model_; None after a fit() that returned.
+        self._failed_stop_reason: Optional[str] = None
         # Set by from_params_file (issue #132 review item 2): the full
         # translated parameter-file dict, applied by fit() as per-call
         # defaults (an explicitly passed fit()/backend kwarg always wins).
@@ -720,16 +724,21 @@ class AMICA:
             **placement,
             **kwargs,
         )
-        backend.fit(
-            X,
-            max_iter=max_iter,
-            verbose=self.verbose,
-            mir_step=mir_step,
-            init_state=init_state,
-            checkpoint_dir=checkpoint_dir,
-            writestep=writestep,
-        )
+        try:
+            backend.fit(
+                X,
+                max_iter=max_iter,
+                verbose=self.verbose,
+                mir_step=mir_step,
+                init_state=init_state,
+                checkpoint_dir=checkpoint_dir,
+                writestep=writestep,
+            )
+        except Exception:
+            self._failed_stop_reason = backend.stop_reason
+            raise
 
+        self._failed_stop_reason = None
         self.model_ = backend
         self._mirror_backend()
         if not self.converged_:
@@ -787,11 +796,12 @@ class AMICA:
         if self.model_ is None:
             raise ValueError(f"Model must be fitted before {action}.")
         if self.stop_reason_ in self.model_._DEGENERATE_STOP_REASONS:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: fit ended degenerate "
                 f"(stop_reason={self.stop_reason_!r}), so the model holds "
                 f"non-finite parameters and would produce NaN output. Lower "
-                f"lrate, disable Newton, or check data conditioning, then refit."
+                f"lrate, disable Newton, or check data conditioning, then refit.",
+                stop_reason=self.stop_reason_,
             )
 
     def __repr__(self) -> str:
@@ -918,7 +928,7 @@ class AMICA:
             If the model is unfitted, or ``model_idx`` is out of range.
         TypeError
             If ``model_idx`` is not an integer.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("get the sensor mixing matrix")
@@ -945,7 +955,7 @@ class AMICA:
         ------
         ValueError
             If the model is unfitted.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("get the sphere")
@@ -967,7 +977,7 @@ class AMICA:
         ------
         ValueError
             If the model is unfitted.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("get the mean")
@@ -996,7 +1006,7 @@ class AMICA:
             If the model is unfitted, or ``model_idx`` is out of range.
         TypeError
             If ``model_idx`` is not an integer.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("get the model center")
@@ -1040,7 +1050,7 @@ class AMICA:
             MIR's log-Jacobian term is undefined; or if ``X`` is non-finite or
             has a constant channel. See the backend's ``mir`` (:meth:`AMICATorchNG.mir`) and
             :func:`pamica.metrics.mir`.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50), since the parameters are
             non-finite and any metric from them would be meaningless.
         """
@@ -1081,7 +1091,7 @@ class AMICA:
             constant channel; or if ``nbins`` is too large for the sample count
             (a sparse joint histogram fabricates mutual information from noise).
             See :func:`pamica.metrics.pairwise_mi`.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("compute PMI")
@@ -1111,7 +1121,7 @@ class AMICA:
         ------
         ValueError
             If the model is unfitted, or if ``X`` is non-finite.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("compute the model log-likelihood")
@@ -1141,7 +1151,7 @@ class AMICA:
         ValueError
             If the model is unfitted, if ``X`` is non-finite, or if every model
             underflows to ``-inf`` log-likelihood at some sample.
-        RuntimeError
+        DegenerateFitError
             If the fit ended degenerate (issue #50).
         """
         self._check_usable("compute the model probability")
