@@ -58,7 +58,7 @@ Everything the wrappers offer works on both backends:
 
 The raw classes stay available for direct use (`from pamica.mlx_impl import AMICAMLXNG`),
 but the wrappers are the supported route: they add the `converged_`/`stop_reason_` record, the params-file reader, `.pt` `save`/`load` and the MNE export.
-The raw classes refuse output from a degenerate fit too (issue #306).
+The raw classes refuse output from a degenerate fit too (issue #306), with the same `pamica.DegenerateFitError`.
 
 ### Precision on the MLX backend
 

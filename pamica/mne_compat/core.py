@@ -41,6 +41,7 @@ import mne  # ty: ignore[unresolved-import]
 from mne.preprocessing import ICA as _MNEICA  # ty: ignore[unresolved-import]
 
 from ..amica import AMICA, _check_backend
+from ..errors import DegenerateFitError
 from ..torch_impl import PDFTYPE_NAMES
 
 __all__ = ["AMICAICA", "PDFTYPE_NAMES"]
@@ -1013,18 +1014,19 @@ class AMICAICA:
         """Raise if no usable model is available.
 
         ``ValueError`` when never fitted (matching :class:`AMICA`'s convention);
-        ``RuntimeError`` when the fit ended degenerate (non-finite parameters,
-        issue #50), so the failure surfaces here rather than as opaque NaNs
-        downstream.
+        :class:`~pamica.DegenerateFitError` when the fit ended degenerate
+        (non-finite parameters, issue #50), so the failure surfaces here rather
+        than as opaque NaNs downstream.
         """
         if self.amica_ is None:
             raise ValueError(f"AMICAICA must be fitted before {action}; run fit().")
         if not self.converged_:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: the AMICA fit ended degenerate "
                 f"(stop_reason={self.stop_reason_!r}), so it holds non-finite "
                 "parameters and would produce NaN output. Lower lrate, disable "
-                "Newton, or check data conditioning, then refit."
+                "Newton, or check data conditioning, then refit.",
+                stop_reason=self.stop_reason_,
             )
 
     def __repr__(self) -> str:

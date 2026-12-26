@@ -33,4 +33,9 @@ so the transform can be composed by hand:
 A model saved before issue #334, which changed how the mixing matrix is stored, is converted on load without loss;
 one in which `share_comps` had merged components raises `ValueError` and must be refit.
 
+A fit that ends degenerate is refused by every output method with `DegenerateFitError`, whose `stop_reason` says why it stopped.
+It is a subclass of `RuntimeError`.
+
 ::: pamica.AMICA
+
+::: pamica.DegenerateFitError

@@ -15,6 +15,7 @@ Main Features:
 
 from .version import __version__
 from .amica import AMICA
+from .errors import DegenerateFitError
 from .torch_impl import AMICATorchNG
 from . import metrics
 from . import numpy_impl
@@ -33,6 +34,7 @@ __all__ = [
     "AMICATorchNG",
     "AMICA_NumPy",
     "AMICANative",
+    "DegenerateFitError",
     "metrics",
     "numpy_impl",
     "torch_impl",

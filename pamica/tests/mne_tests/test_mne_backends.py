@@ -27,7 +27,8 @@ import torch
 
 mne = pytest.importorskip("mne")
 
-from pamica.mne_compat import AMICAICA  # noqa: E402  (after importorskip)
+from pamica import DegenerateFitError  # noqa: E402  (after importorskip)
+from pamica.mne_compat import AMICAICA  # noqa: E402
 
 mne.set_log_level("ERROR")
 
@@ -282,8 +283,9 @@ def test_degenerate_fit_builds_no_basis_and_refuses_export(raw, backend):
         f"<AMICAICA (degenerate fit, stop_reason={ica.stop_reason_!r}, "
         f"backend={backend!r}, n_models=1, n_mix=3, raw)>"
     )
-    with pytest.raises(RuntimeError, match="degenerate"):
+    with pytest.raises(DegenerateFitError, match="degenerate") as caught:
         ica.to_mne_ica()
+    assert caught.value.stop_reason == ica.stop_reason_
     with pytest.raises(RuntimeError, match="degenerate"):
         ica.get_sources(raw)
     # The converged-only gate is what skips the basis; the accessors it would

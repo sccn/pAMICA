@@ -33,7 +33,7 @@ import argparse
 from contextlib import redirect_stdout
 from typing import Callable, Dict, List, Tuple, Optional
 
-from pamica import AMICA, AMICA_NumPy
+from pamica import AMICA, AMICA_NumPy, DegenerateFitError
 from pamica.fortran_params import (
     FORTRAN_TO_PAMICA_KEY,
     FORTRAN_UNSUPPORTED_KEYS,
@@ -725,8 +725,9 @@ def run_numpy_amica(
     model.fit(data.astype(np.float64))
     runtime_s = time.perf_counter() - start
     if not model.converged:
-        raise RuntimeError(
-            f"AMICA_NumPy fit ended degenerate (stop_reason={model.stop_reason!r})"
+        raise DegenerateFitError(
+            f"AMICA_NumPy fit ended degenerate (stop_reason={model.stop_reason!r})",
+            stop_reason=model.stop_reason,
         )
 
     W = model.get_weights()

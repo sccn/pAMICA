@@ -9,7 +9,7 @@
 ```
 pamica/
 ├── amica.py                 # Main scikit-learn-style AMICA interface (wraps AMICATorchNG, or AMICAMLXNG with backend="mlx")
-├── __init__.py              # Exposes AMICA, AMICATorchNG, AMICA_NumPy (legacy), AMICANative, metrics, viz plots
+├── __init__.py              # Exposes AMICA, AMICATorchNG, AMICA_NumPy (legacy), AMICANative, DegenerateFitError, metrics, viz plots
 ├── torch_impl/              # PyTorch backend
 │   ├── core.py              #   Natural-gradient EM port (AMICATorchNG); Fortran-parity, primary backend
 │   └── utils.py             #   Preprocessing (sphering, PCA), device selection
@@ -21,6 +21,7 @@ pamica/
 ├── mne_compat/core.py       # AMICAICA: MNE Raw/Epochs wrapper over AMICA (either backend), to_mne_ica, PCA residual (#322)
 ├── native/                  # AMICANative: runs the released Fortran binary as a backend (engine.py, resolver.py)
 ├── metrics/, viz.py         # MIR/PMI metrics and backend-agnostic plots
+├── errors.py                # DegenerateFitError, raised by every backend and wrapper
 │   # Shared decisions every array backend calls (.rules/backend_parity.md):
 ├── rank.py                  #   numerical rank and pcakeep/pcadb policy (#223, #323)
 ├── schedule.py              #   1-based iteration gates: Newton, rejection, share/A-freeze, scalestep (#335, #345)
@@ -39,7 +40,7 @@ validate_implementations.py  # Runs each backend vs Fortran (--backend), Hungari
 Module names are topic-based (`core`/`pdf`/`data`/... under `numpy_impl/`,
 `core`/`utils` under `torch_impl/`); the old `pamica.py`/`amica_*.py`/`amica_torch_ng.py`
 prefixes were dropped in issue #34. The public import surface is stable:
-`from pamica import AMICA, AMICA_NumPy, AMICATorchNG, AMICANative`. The optional MLX backend is
+`from pamica import AMICA, AMICA_NumPy, AMICATorchNG, AMICANative, DegenerateFitError`. The optional MLX backend is
 imported separately (`from pamica.mlx_impl import AMICAMLXNG`) so `import pamica` never
 requires MLX; install it with `uv pip install mlx` or the `mlx` extra (Apple Silicon only).
 

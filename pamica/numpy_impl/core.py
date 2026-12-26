@@ -99,6 +99,7 @@ from .. import blocktune
 from .. import restarts
 from .. import schedule
 from ..channel_scaling import variance_normalization
+from ..errors import DegenerateFitError
 from ..fortran_params import read_params_file
 from ..initialization import (
     initial_beta,
@@ -1106,10 +1107,11 @@ class AMICA:
                 # Only a degenerate fit (non-finite input data) gets here. Say
                 # so, rather than letting LAPACK report a confusing
                 # "ill-conditioned / repeated singular values" SVD failure.
-                raise RuntimeError(
+                raise DegenerateFitError(
                     "The sphere holds non-finite values, so it has no "
                     "pseudo-inverse: the fit is degenerate. Check the input "
-                    "data for NaN/inf."
+                    "data for NaN/inf.",
+                    stop_reason=self.stop_reason,
                 )
             self._sphere_pinv = np.linalg.pinv(self.sphere)
         return self._sphere_pinv
@@ -1130,17 +1132,19 @@ class AMICA:
         own outcome bookkeeping and every checkpoint write already trust.
         """
         if not self.converged:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: fit ended degenerate (stop_reason="
                 f"{self.stop_reason!r}), so the model holds non-finite "
                 f"parameters and would produce NaN output. Lower lrate, "
-                f"disable Newton, or check data conditioning, then refit."
+                f"disable Newton, or check data conditioning, then refit.",
+                stop_reason=self.stop_reason,
             )
         nonfinite = self._nonfinite_params()
         if nonfinite:
-            raise RuntimeError(
+            raise DegenerateFitError(
                 f"Refusing to {action}: parameters {nonfinite} hold "
-                f"non-finite values (stop_reason={self.stop_reason!r})."
+                f"non-finite values (stop_reason={self.stop_reason!r}).",
+                stop_reason=self.stop_reason,
             )
 
     def _check_input_shape(self, data: np.ndarray) -> None:
