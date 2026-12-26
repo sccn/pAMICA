@@ -398,6 +398,14 @@ def test_settings_hold_every_setting_of_the_fit(continuous, backend, fitted_mode
             assert default[name] == value, name
             assert type(default[name]) is type(value), name
 
+    # What the backend itself saves as its configuration, annealed rates undone.
+    fitted: Any = fitted_models[0].model_
+    config = fitted.state_dict()["config"]
+    for name in default.keys() & config.keys():
+        np.testing.assert_array_equal(
+            default[name], [] if config[name] is None else config[name], err_msg=name
+        )
+
     tuned = pop_runamica(continuous, **{**options, **TUNED})["etc"]["amica"]
     for name, value in TUNED.items():
         np.testing.assert_array_equal(tuned["settings"][name], value, err_msg=name)
@@ -420,7 +428,87 @@ def test_settings_flag_a_warm_start(continuous, fitted_models):
     pop_runamica(continuous, **_options("torch"))
     fitted: Any = fitted_models[0].model_
     out = pop_runamica(continuous, init_state=fitted.state_dict(), **_options("torch"))
-    assert out["etc"]["amica"]["settings"]["init_state"] is True
+    record = out["etc"]["amica"]
+    assert record["settings"]["init_state"] is True
+    # The start did not come from the seed, so only the settings name it.
+    assert _is_absent(record["seed"]) and record["settings"]["seed"] == 42
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_a_fixed_start_has_no_seed(continuous, backend):
+    out = pop_runamica(continuous, fix_init=True, **_options(backend))
+    record = out["etc"]["amica"]
+    assert record["settings"]["fix_init"] is True
+    assert _is_absent(record["seed"]) and record["settings"]["seed"] == 42
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_a_sequence_as_seed_is_recorded(continuous, backend, tmp_path):
+    """NumPy's ``RandomState``, which draws the start, takes one too."""
+    options: dict[str, Any] = {**_options(backend), "seed": [1, 2]}
+    record = pop_runamica(continuous, **options)["etc"]["amica"]
+    path = tmp_path / "saved.set"
+    scipy.io.savemat(path, {"amica": record}, appendmat=False)
+    loaded = scipy.io.loadmat(path, simplify_cells=True)["amica"]
+    for saved in (record, loaded):
+        for seed in (saved["seed"], saved["settings"]["seed"]):
+            assert isinstance(seed, np.ndarray)
+            np.testing.assert_array_equal(seed, [1, 2])
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_of_a_fit_that_stops_early(continuous, backend, fitted_models):
+    options: dict[str, Any] = {**_options(backend), "max_iter": 20}
+    record = pop_runamica(continuous, min_nd=10.0, **options)["etc"]["amica"]
+    assert record["stop_reason"] == "grad_norm"
+    assert record["n_iter"] == 2 and record["settings"]["max_iter"] == 20
+    np.testing.assert_array_equal(record["ll_history"], fitted_models[0].ll_history_)
+    assert record["ll_history"].shape == (2,)
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_of_a_restored_best_iterate(continuous, backend, fitted_models):
+    """A step this large overshoots, so ``keep_best`` returns an earlier
+    iterate, while the history stays the whole trajectory."""
+    short = {**continuous, "data": continuous["data"][:, :4096]}
+    options: dict[str, Any] = {**_options(backend), "max_iter": 8}
+    options |= {"lrate": 10.0, "lratefact": 0.9, "minlrate": 1e-12}
+    record = pop_runamica(short, **options)["etc"]["amica"]
+    history = record["ll_history"]
+    assert record["n_iter"] == 8 and history.shape == (8,)
+    np.testing.assert_array_equal(history, fitted_models[0].ll_history_)
+    assert record["final_ll"] == history.max() > history[-1]
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_settings_keep_the_starting_rates(continuous, backend, fitted_models):
+    """Overshoots right after the Newton start make the fit lower all three."""
+    rates = {"lrate": 10.0, "newtrate": 1.0, "rholrate": 0.05}
+    short = {**continuous, "data": continuous["data"][:, :4096]}
+    options: dict[str, Any] = {**_options(backend), **rates, "max_iter": 12}
+    options |= {"do_newton": True, "newt_start": 3, "maxdecs": 1}
+    options |= {"lratefact": 0.9, "minlrate": 1e-12}
+    settings = pop_runamica(short, **options)["etc"]["amica"]["settings"]
+    for name, start in rates.items():
+        assert getattr(fitted_models[0].model_, name) < start, name
+        assert settings[name] == start, name
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_of_two_models_with_rejection(continuous, backend, fitted_models):
+    options: dict[str, Any] = {**_options(backend), "n_models": 2, "do_reject": True}
+    out = pop_runamica(continuous, **options)
+    record = out["etc"]["amica"]
+    fitted: Any = fitted_models[0].model_
+    assert record["n_models"] == record["settings"]["n_models"] == 2
+    assert record["rank"] == NW  # per model
+    assert record["W"].shape == (NW, NW, 2)
+    assert record["seed"] == 42 and record["n_iter"] == len(record["ll_history"]) == 5
+    assert record["rejection_passes"] == fitted.numrej == 1
+    n_good = np.array(fitted.good_idx).size
+    assert 0 < n_good < PNTS * TRIALS
+    assert record["n_good_samples"] == n_good
+    assert record["n_rejected_samples"] == PNTS * TRIALS - n_good
 
 
 @pytest.mark.parametrize("tuned", [False, True])
