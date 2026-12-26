@@ -11,8 +11,10 @@ from copy import deepcopy
 from typing import Any, Optional
 
 import numpy as np
+import torch
 
 from .amica import AMICA
+from .version import __version__
 
 
 def pop_runamica(
@@ -83,7 +85,8 @@ def pop_runamica(
           to root-mean-square microvolts; it skips the scaling when
           activations are already there.
         - ``etc["amica"]``: the fit record and the parameters of every model;
-          see :func:`_amica_record`.
+          see :func:`_amica_record`, :func:`_run_record` and
+          :func:`_settings`.
 
         ``etc["ic_classification"]`` is dropped, since its labels describe the
         components that were replaced.
@@ -94,8 +97,10 @@ def pop_runamica(
     ------
     ValueError
         If ``EEG["data"]`` is not a 2D or 3D array.
-    RuntimeError
-        If the fit ended degenerate (issue #50).
+    DegenerateFitError
+        If the fit ended degenerate (issue #50). A subclass of
+        ``RuntimeError``, exported by :mod:`pamica`, whose ``stop_reason``
+        says why.
     """
     data = np.asarray(EEG["data"])
     if data.ndim not in (2, 3):
@@ -127,6 +132,8 @@ def pop_runamica(
 
     sphere = model.get_sphere()  # refuses a degenerate fit
     record = _amica_record(model)
+    record.update(_run_record(model, n_samples=X.shape[1]))
+    record["settings"] = _settings(model, max_iter=max_iter, fit_options=kwargs)
     weights = record["W"][:, :, 0].copy()
 
     output = deepcopy(EEG)
@@ -208,6 +215,90 @@ def _amica_record(model: AMICA) -> dict:
         "c": np.stack([model.get_model_center(int(h)) for h in models], axis=-1),
         "data_mean": model.get_mean(),
     }
+
+
+def _run_record(model: AMICA, n_samples: int) -> dict:
+    """How the fit ran, for ``EEG["etc"]["amica"]``.
+
+    Both backends give the same keys, and every value can be saved in a
+    ``.set`` file. An absent value is an empty array, as an empty EEGLAB field
+    is.
+
+    - ``version``: pamica's version.
+    - ``torch``: PyTorch's version; absent with ``backend="mlx"``, which does
+      not compute with it.
+    - ``seed``: the seed that the returned parameters started from. With
+      ``n_restarts > 1`` it is the winning restart's. Absent if none was given.
+    - ``dtype``: precision of the fit, such as ``"float64"``; always
+      ``"float32"`` with ``backend="mlx"``.
+    - ``device``: where the parameters are, such as ``"cpu"`` or ``"cuda:0"``;
+      MLX's default device, ``"gpu"`` or ``"cpu"``, with ``backend="mlx"``.
+    - ``n_iter``: number of iterations run.
+    - ``ll_history``: log-likelihood of each of them, float64.
+    - ``rank``: number of components per model, after any rank reduction.
+    - ``rejection_passes``, ``n_good_samples``, ``n_rejected_samples``: outcome
+      of ``do_reject``; 0, every sample and 0 without it.
+    """
+    fitted: Any = model.model_
+    if model.backend == "torch":
+        torch_version: Any = str(torch.__version__)
+        device = str(fitted.A.device)
+    else:
+        import mlx.core as mx  # ty: ignore[unresolved-import]
+
+        torch_version = None
+        device = mx.default_device().type.name
+    ll_history = np.array(fitted.ll_history, dtype=np.float64)
+    n_good = n_samples if fitted.good_idx is None else len(fitted.good_idx)
+    return {
+        "version": __version__,
+        "torch": _savable(torch_version),
+        "seed": _savable(fitted.seed),
+        "dtype": str(fitted.A.dtype).rsplit(".", 1)[-1],
+        "device": device,
+        "n_iter": len(ll_history),
+        "ll_history": ll_history,
+        "rank": int(fitted.n_channels),
+        "rejection_passes": int(fitted.numrej),
+        "n_good_samples": n_good,
+        "n_rejected_samples": n_samples - n_good,
+    }
+
+
+def _settings(model: AMICA, max_iter: int, fit_options: dict) -> dict:
+    """Every setting of the fit, defaults included, under the names that
+    :func:`pop_runamica` takes.
+
+    The backend's own come from its ``state_dict``, which reports the values
+    that ran: ``block_size`` is the tuned one under ``do_opt_block``, while the
+    rates that the fit anneals keep their starting values. The fitted model does
+    not hold the arguments of its ``fit`` method, so ``max_iter`` and
+    ``mir_step`` are the values passed to it. ``init_state`` is a flag here:
+    true if the fit started from given parameters, which are not recorded and
+    which make ``seed`` irrelevant. Checkpointing is left out, because it does
+    not change the fit. ``dtype`` and ``device`` are in :func:`_run_record`.
+    """
+    fitted: Any = model.model_
+    config = fitted.state_dict()["config"]
+    del config["n_channels"]  # the data's, not a setting
+    config.pop("dtype", None)  # the PyTorch backend's only
+    settings = {
+        "n_models": config.pop("n_models"),
+        "n_mixtures": config.pop("n_mix"),
+        "max_iter": max_iter,
+        **config,
+        "mir_step": fit_options.get("mir_step", 0),
+        "init_state": fit_options.get("init_state") is not None,
+    }
+    return {name: _savable(value) for name, value in settings.items()}
+
+
+def _savable(value: Any) -> Any:
+    """``value`` as a ``.set`` file can hold it: an empty array for ``None``,
+    which ``scipy.io.savemat`` refuses, and an array for a list."""
+    if value is None:
+        return np.array([])
+    return np.array(value) if isinstance(value, list) else value
 
 
 def _to_numpy(parameter) -> np.ndarray:

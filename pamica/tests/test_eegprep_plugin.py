@@ -6,6 +6,7 @@ sample EEG recording.
 """
 
 import importlib
+import inspect
 import json
 import re
 import shutil
@@ -19,9 +20,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+import scipy.io
+import torch
 
 import pamica
-from pamica import AMICA
+from pamica import AMICA, DegenerateFitError
 from pamica.eegprep_plugin import pop_runamica
 from pamica.validate import load_sample_data
 
@@ -290,3 +293,166 @@ def test_replaces_an_earlier_decomposition(continuous):
 def test_rejects_data_that_is_not_2d_or_3d(continuous):
     with pytest.raises(ValueError, match="n_channels, n_times, n_trials"):
         pop_runamica({"data": continuous["data"][0]})
+
+
+# --- how the fit ran ---------------------------------------------------------
+
+# Settings away from their defaults, on which samples are rejected and the
+# rank is reduced.
+TUNED: dict[str, Any] = {
+    "max_iter": 6,
+    "n_mixtures": 2,
+    "do_newton": True,
+    "newt_start": 2,
+    "do_reject": True,
+    "maxrej": 2,
+    "pcakeep": 20,
+    "lrate": 0.05,
+    "block_size": 2048,
+    "restart_seeds": [7, 8],
+    "n_restarts": 2,
+}
+
+
+@pytest.fixture
+def fitted_models(monkeypatch) -> list[AMICA]:
+    """Every model that ``AMICA.fit``, which runs unchanged, has fitted."""
+    models: list[AMICA] = []
+    fit = AMICA.fit
+
+    def spy(self, *args, **kwargs):
+        models.append(self)
+        return fit(self, *args, **kwargs)
+
+    monkeypatch.setattr(AMICA, "fit", spy)
+    return models
+
+
+def _is_absent(value) -> bool:
+    return isinstance(value, np.ndarray) and value.size == 0
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_says_how_the_fit_ran(continuous, backend, fitted_models):
+    out = pop_runamica(continuous, **{**_options(backend), **TUNED})
+    record = out["etc"]["amica"]
+    (model,) = fitted_models
+    fitted: Any = model.model_
+
+    assert record["version"] == pamica.__version__
+    if backend == "torch":
+        assert record["torch"] == torch.__version__
+        assert (record["dtype"], record["device"]) == ("float64", "cpu")
+        assert fitted.A.dtype == torch.float64 and fitted.A.device.type == "cpu"
+    else:
+        assert _is_absent(record["torch"])
+        assert (record["dtype"], record["device"]) == ("float32", "gpu")
+
+    # The winning restart's seed; the constructor's, 42, is in the settings.
+    best = int(np.argmax(model.restart_lls_))
+    assert record["seed"] == [7, 8][best]
+    assert record["settings"]["seed"] == 42
+
+    assert record["n_iter"] == 6 == len(model.ll_history_)
+    assert record["ll_history"].dtype == np.float64
+    np.testing.assert_array_equal(record["ll_history"], model.ll_history_)
+    assert record["final_ll"] == record["ll_history"][-1]  # no restore here
+    assert record["rank"] == 20 == out["icaweights"].shape[0]
+
+    assert record["rejection_passes"] == fitted.numrej > 0
+    assert record["n_good_samples"] == np.array(fitted.good_idx).size
+    assert record["n_rejected_samples"] > 0
+    total = record["n_good_samples"] + record["n_rejected_samples"]
+    assert total == continuous["data"].shape[1]
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_of_a_fit_without_rejection_or_seed(epoched, backend):
+    options: dict[str, Any] = {**_options(backend), "seed": None}
+    record = pop_runamica(epoched, **options)["etc"]["amica"]
+    assert _is_absent(record["seed"])
+    assert record["rank"] == NW
+    assert record["rejection_passes"] == record["n_rejected_samples"] == 0
+    assert record["n_good_samples"] == PNTS * TRIALS
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_settings_hold_every_setting_of_the_fit(continuous, backend, fitted_models):
+    """The constructor's signature is the list of settings, so one added to a
+    backend but missing here fails; both backends give the same names."""
+    options = _options(backend)
+    default = pop_runamica(continuous, **options)["etc"]["amica"]["settings"]
+    signature = inspect.signature(type(fitted_models[0].model_)).parameters
+    expected = {
+        name: parameter.default
+        for name, parameter in signature.items()
+        if name not in ("n_channels", "n_mix", "device", "dtype")
+    }
+    expected |= {"n_mixtures": 3, "max_iter": 5, "seed": 42}
+    expected |= {"mir_step": 0, "init_state": False}
+    assert default.keys() == expected.keys()
+    for name, value in expected.items():
+        if value is None:
+            assert _is_absent(default[name]), name
+        else:
+            assert default[name] == value, name
+            assert type(default[name]) is type(value), name
+
+    tuned = pop_runamica(continuous, **{**options, **TUNED})["etc"]["amica"]
+    for name, value in TUNED.items():
+        np.testing.assert_array_equal(tuned["settings"][name], value, err_msg=name)
+    assert isinstance(tuned["settings"]["restart_seeds"], np.ndarray)
+
+
+def test_settings_repeat_the_run(continuous):
+    options = {**_options("torch"), **TUNED}
+    out = pop_runamica(continuous, **options)
+    settings: dict[str, Any] = {
+        name: None if _is_absent(value) else value
+        for name, value in out["etc"]["amica"]["settings"].items()
+    }
+    assert settings.pop("init_state") is False
+    again = pop_runamica(continuous, device="cpu", verbose=False, **settings)
+    np.testing.assert_allclose(again["icaweights"], out["icaweights"], rtol=1e-9)
+
+
+def test_settings_flag_a_warm_start(continuous, fitted_models):
+    pop_runamica(continuous, **_options("torch"))
+    fitted: Any = fitted_models[0].model_
+    out = pop_runamica(continuous, init_state=fitted.state_dict(), **_options("torch"))
+    assert out["etc"]["amica"]["settings"]["init_state"] is True
+
+
+@pytest.mark.parametrize("tuned", [False, True])
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_record_survives_a_save(continuous, backend, tuned, tmp_path):
+    """EEGPrep writes a ``.set`` file with ``scipy.io.savemat``. MATLAB has no
+    zero-dimensional or one-dimensional arrays, so shapes are compared after
+    ``simplify_cells``; flags come back as 0 or 1."""
+    options = {**_options(backend), **(TUNED if tuned else {})}
+    record = pop_runamica(continuous, **options)["etc"]["amica"]
+    path = tmp_path / "saved.set"
+    scipy.io.savemat(path, {"etc": {"amica": record}}, appendmat=False)
+    loaded = scipy.io.loadmat(path, simplify_cells=True)["etc"]["amica"]
+
+    def check(saved: dict, reloaded: dict) -> None:
+        assert saved.keys() == reloaded.keys()
+        for name, value in saved.items():
+            if isinstance(value, dict):
+                check(value, reloaded[name])
+            else:
+                np.testing.assert_array_equal(
+                    reloaded[name], np.squeeze(value), err_msg=name
+                )
+
+    check(record, loaded)
+
+
+@pytest.mark.parametrize("backend", ["torch", "mlx"])
+def test_degenerate_fit_raises_the_named_error(continuous, backend, fitted_models):
+    """A learning rate this large makes a real fit diverge."""
+    with pytest.raises(RuntimeError, match="fit ended degenerate") as caught:
+        pop_runamica(continuous, lrate=1e50, **_options(backend))
+    assert type(caught.value) is DegenerateFitError
+    (model,) = fitted_models
+    assert caught.value.stop_reason == model.stop_reason_ == "nan_params"

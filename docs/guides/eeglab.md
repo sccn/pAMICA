@@ -114,7 +114,7 @@ and returns a copy of the dataset with these fields:
 | `icawinv` | scalp maps, `pinv(W * S)` |
 | `icachansind` | channel indices, counted from 0 as EEGPrep does |
 | `icaact` | empty, for `eeg_checkset` to compute |
-| `etc["amica"]` | backend, log-likelihood, stop reason, and the parameters of every model |
+| `etc["amica"]` | how the fit ran, and the parameters of every model; see [the fit record](#the-fit-record) |
 
 EEGPrep runs `eeg_checkset` when it stores a dataset.
 That scales the components so that each map has a root-mean-square (RMS) value of 1, and computes `icaact`.
@@ -123,6 +123,33 @@ The parameters in `etc["amica"]`, including its own copy of `W`, keep the scale 
 With `n_models > 1`, the ICA fields hold the most probable model,
 and `etc["amica"]` holds all of them, sorted by probability.
 `EEG, command = pop_runamica(EEG, return_com=True)` also returns the call for the dataset history.
+
+A fit that diverges raises `pamica.DegenerateFitError`, a `RuntimeError` whose `stop_reason` says why,
+and the dataset you passed is unchanged.
+
+### The fit record
+
+`EEG["etc"]["amica"]` holds these entries, the same ones on the PyTorch and MLX backends:
+
+| Entry | Contents |
+| --- | --- |
+| `version`, `torch` | versions of pamica and PyTorch; `torch` is absent for an MLX fit |
+| `backend`, `device`, `dtype` | where and at what precision the fit ran, such as `"torch"`, `"cuda:0"` and `"float64"` |
+| `n_models`, `n_mixtures`, `rank` | models, mixture components per source, and components per model after any rank reduction |
+| `seed` | the seed the returned parameters started from: the winning one with `n_restarts > 1`, absent if none was given |
+| `n_iter`, `ll_history`, `final_ll` | iterations run, the log-likelihood of each, and that of the returned parameters |
+| `converged`, `stop_reason` | `converged` is true for any usable fit; `stop_reason` says how it ended, such as `"max_iter"` |
+| `rejection_passes`, `n_good_samples`, `n_rejected_samples` | outcome of `do_reject`; 0, every sample and 0 without it |
+| `settings` | every setting of the fit, defaults included, under the names `pop_runamica` takes |
+| `gm`, `alpha`, `mu`, `sbeta`, `rho`, `W`, `c`, `data_mean` | the parameters of every model |
+
+Every entry can be saved in a `.set` file.
+An absent value, such as `settings["pcakeep"]` when no reduction was asked for, is an empty array, as an empty EEGLAB field is.
+A file does not keep every Python type: after a reload, whole numbers may be floating-point and flags 0 or 1, depending on the reader.
+
+In `settings`, `block_size` is the size that ran, also when `do_opt_block` chose it.
+`init_state` is only a flag that says whether the fit started from given parameters, in which case `seed` had no effect.
+Checkpoint options are not recorded, because they do not change the fit.
 
 ## Variance ordering in Python
 

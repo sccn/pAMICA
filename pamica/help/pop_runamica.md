@@ -37,9 +37,17 @@ In a script, call `EEG = eegprep.eeg_checkset(EEG)` to do the same.
 Components are sorted by back-projected variance, highest first.
 An earlier decomposition is replaced, and its ICLabel classification is removed.
 
-`EEG["etc"]["amica"]` records the fit: `backend`, `n_models`, `n_mixtures`, `final_ll`, `converged` and `stop_reason`,
-with the parameters of every model (`gm`, `alpha`, `mu`, `sbeta`, `rho`, `W`, `c` and `data_mean`).
+`EEG["etc"]["amica"]` records the fit:
+
+- its outcome: `final_ll`, `converged`, `stop_reason`, `n_iter`, `ll_history` (log-likelihood of every iteration), `rank`,
+  `rejection_passes`, `n_good_samples` and `n_rejected_samples`;
+- how it ran: `version`, `torch`, `backend`, `device`, `dtype`, `n_models`, `n_mixtures`, `seed`,
+  and `settings` with every setting, defaults included;
+- the parameters of every model: `gm`, `alpha`, `mu`, `sbeta`, `rho`, `W`, `c` and `data_mean`.
+
+An absent value, such as `seed` when none was given, is an empty array.
 Models are sorted by probability, and the ICA fields hold the first one.
 `converged` is true for any usable fit, including one that stopped at `max_iter`; `stop_reason` tells them apart.
+A fit that diverges raises `pamica.DegenerateFitError`, a `RuntimeError` with a `stop_reason`.
 
 Documentation: <https://eeglab.org/pAMICA/guides/eeglab/>
