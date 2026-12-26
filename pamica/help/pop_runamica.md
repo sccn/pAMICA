@@ -45,7 +45,9 @@ An earlier decomposition is replaced, and its ICLabel classification is removed.
   and `settings` with every setting, defaults included;
 - the parameters of every model: `gm`, `alpha`, `mu`, `sbeta`, `rho`, `W`, `c` and `data_mean`.
 
-An absent value, such as `seed` when none was given, is an empty array.
+An absent value, such as `seed` when none was given or used, is an empty array.
+A setting that another one overrides keeps the value it was given; `keep_best`, for example, is inactive under `do_reject`.
+After a reload from a `.set` file, read arrays with `np.atleast_1d`, because one element comes back as a scalar.
 Models are sorted by probability, and the ICA fields hold the first one.
 `converged` is true for any usable fit, including one that stopped at `max_iter`; `stop_reason` tells them apart.
 A fit that diverges raises `pamica.DegenerateFitError`, a `RuntimeError` with a `stop_reason`.

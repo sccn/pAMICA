@@ -21,9 +21,14 @@ The [EEGLAB guide](guides/eeglab.md#the-fit-record) lists the entries.
 ### Degenerate fits
 
 **Refusing a degenerate fit now raises `pamica.DegenerateFitError`, which carries the fit's `stop_reason` (pull request #404).**
-It replaces the plain `RuntimeError` on every array backend, the `AMICA` and `AMICAICA` wrappers and `pop_runamica`, with the same message.
+It replaces the plain `RuntimeError`, with the same message, on the PyTorch, NumPy, MLX and native backends and in the `AMICA` and `AMICAICA` wrappers.
+`pop_runamica` also raises it when a singular mixing matrix ends a PyTorch fit; the backend and the wrappers still raise `torch.linalg.LinAlgError` there.
 A caller can now tell a diverged fit from another `RuntimeError`, such as running out of GPU memory, without reading the text.
 It is a subclass of `RuntimeError`, so code that catches `RuntimeError` keeps working.
+
+**`AMICANative` no longer calls an empty weight file a degenerate fit (pull request #404).**
+The file is empty when the binary's write was cut off, for example by a full disk, which says nothing about the fit.
+It still raises a plain `RuntimeError`, and the message now names the empty file.
 
 ## 0.5.0 - 2026-12-22
 

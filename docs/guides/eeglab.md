@@ -124,8 +124,9 @@ With `n_models > 1`, the ICA fields hold the most probable model,
 and `etc["amica"]` holds all of them, sorted by probability.
 `EEG, command = pop_runamica(EEG, return_com=True)` also returns the call for the dataset history.
 
-A fit that diverges raises `pamica.DegenerateFitError`, a `RuntimeError` whose `stop_reason` says why,
-and the dataset you passed is unchanged.
+A fit that diverges raises `pamica.DegenerateFitError`, a `RuntimeError` whose `stop_reason` says why:
+`"restart_error"` when a mixing matrix became singular in the middle of the fit, `"nan_params"` or a similar name otherwise.
+The dataset you passed is unchanged.
 
 ### The fit record
 
@@ -135,9 +136,9 @@ and the dataset you passed is unchanged.
 | --- | --- |
 | `version`, `torch` | versions of pamica and PyTorch; `torch` is absent for an MLX fit |
 | `backend`, `device`, `dtype` | where and at what precision the fit ran, such as `"torch"`, `"cuda:0"` and `"float64"` |
-| `n_models`, `n_mixtures`, `rank` | models, mixture components per source, and components per model after any rank reduction |
-| `seed` | the seed the returned parameters started from: the winning one with `n_restarts > 1`, absent if none was given |
-| `n_iter`, `ll_history`, `final_ll` | iterations run, the log-likelihood of each, and that of the returned parameters |
+| `n_models`, `n_mixtures`, `rank` | models, mixture components per source, and components per model that were fitted, whatever `pcakeep` or `pcadb` asked for |
+| `seed` | the seed the returned parameters started from: the winning one with `n_restarts > 1`; absent if none was given, or if `init_state` or `fix_init` set the start |
+| `n_iter`, `ll_history`, `final_ll` | iterations run, the log-likelihood of each, and the fit's own; `final_ll` is an earlier and higher one than the last when `keep_best` returned that iterate |
 | `converged`, `stop_reason` | `converged` is true for any usable fit; `stop_reason` says how it ended, such as `"max_iter"` |
 | `rejection_passes`, `n_good_samples`, `n_rejected_samples` | outcome of `do_reject`; 0, every sample and 0 without it |
 | `settings` | every setting of the fit, defaults included, under the names `pop_runamica` takes |
@@ -146,9 +147,13 @@ and the dataset you passed is unchanged.
 Every entry can be saved in a `.set` file.
 An absent value, such as `settings["pcakeep"]` when no reduction was asked for, is an empty array, as an empty EEGLAB field is.
 A file does not keep every Python type: after a reload, whole numbers may be floating-point and flags 0 or 1, depending on the reader.
+An array with one element, such as `gm` of a single model or `ll_history` of one iteration, comes back as a scalar,
+so read arrays with `np.atleast_1d`, for example `np.atleast_1d(record["ll_history"])`.
 
 In `settings`, `block_size` is the size that ran, also when `do_opt_block` chose it.
-`init_state` is only a flag that says whether the fit started from given parameters, in which case `seed` had no effect.
+`init_state` is only a flag that says whether the fit started from given parameters.
+A setting that another one overrides keeps the value it was given:
+`keep_best` is inactive under `do_reject` and `share_comps`, `pcakeep` without `do_sphere`, and `seed` with `init_state` or `fix_init`.
 Checkpoint options are not recorded, because they do not change the fit.
 
 ## Variance ordering in Python
