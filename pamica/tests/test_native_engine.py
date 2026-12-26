@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pamica import AMICANative
+from pamica import AMICANative, DegenerateFitError
 from pamica.native import engine, resolver
 from pamica.numpy_impl.data import load_data_file
 
@@ -354,8 +354,24 @@ def test_native_engine_degenerate_fit_raises_clearly(real_data):
         blk_min=2048,
         blk_max=2048,
     )
-    with pytest.raises(RuntimeError, match="degenerate"):
+    with pytest.raises(DegenerateFitError, match="non-finite weights") as caught:
         eng.fit(real_data[:, :2048])
+    assert caught.value.stop_reason == "nan_params"
+
+
+@requires_binary
+def test_native_engine_truncated_output_is_not_a_degenerate_fit(real_data, tmp_path):
+    """The real binary runs a real fit; the script around it then empties ``W``,
+    as a full disk would."""
+    assert _BINARY is not None
+    binary = Path(_BINARY).resolve()
+    script = tmp_path / "truncating"
+    script.write_text(f'#!/bin/sh\n"{binary}" "$@" || exit $?\n: > amicaout/W\n')
+    script.chmod(0o755)
+    eng = AMICANative(binary=script, max_iter=2, threads=1)
+    with pytest.raises(RuntimeError, match="empty 'W' file") as caught:
+        eng.fit(real_data[:, :2048])
+    assert type(caught.value) is RuntimeError
 
 
 @requires_binary
