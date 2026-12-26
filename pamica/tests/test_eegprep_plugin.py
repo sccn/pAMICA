@@ -456,3 +456,38 @@ def test_degenerate_fit_raises_the_named_error(continuous, backend, fitted_model
     assert type(caught.value) is DegenerateFitError
     (model,) = fitted_models
     assert caught.value.stop_reason == model.stop_reason_ == "nan_params"
+
+
+def test_singular_fit_raises_the_named_error(continuous, fitted_models):
+    """In float32 a step this large makes PyTorch's matrix inversion raise in
+    the middle of the fit."""
+    short = {**continuous, "data": continuous["data"][:, :4096]}
+    options: dict[str, Any] = {
+        **_options("torch"),
+        "lrate": 1e20,
+        "dtype": torch.float32,
+    }
+    before = deepcopy(short)
+    with pytest.raises(DegenerateFitError, match="ended degenerate") as caught:
+        pop_runamica(short, **options)
+    assert caught.value.stop_reason == "restart_error"
+    cause = caught.value.__cause__
+    assert isinstance(cause, torch.linalg.LinAlgError)
+    assert str(cause) in str(caught.value)
+    assert short.keys() == before.keys() and short["etc"] == before["etc"]
+    # The wrapper's own fit still raises what the backend raised.
+    with pytest.raises(torch.linalg.LinAlgError):
+        AMICA(device="cpu", verbose=False).fit(
+            short["data"], max_iter=5, seed=42, lrate=1e20, dtype=torch.float32
+        )
+
+
+def test_an_unrelated_linear_algebra_error_keeps_its_name(continuous, monkeypatch):
+    """Raised for real, from a fit that recorded no degenerate stop."""
+
+    def preprocess(self, X):
+        return torch.linalg.inv(torch.zeros(2, 2))
+
+    monkeypatch.setattr(pamica.AMICATorchNG, "_preprocess", preprocess)
+    with pytest.raises(torch.linalg.LinAlgError):
+        pop_runamica(continuous, **_options("torch"))

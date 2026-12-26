@@ -468,6 +468,9 @@ class AMICA:
         self.restart_seeds_ = []
         self.restart_lls_ = []
         self.restart_stop_reasons_ = []
+        # The stop reason of a backend whose fit() raised, which is never
+        # published as model_; None after a fit() that returned.
+        self._failed_stop_reason: Optional[str] = None
         # Set by from_params_file (issue #132 review item 2): the full
         # translated parameter-file dict, applied by fit() as per-call
         # defaults (an explicitly passed fit()/backend kwarg always wins).
@@ -721,16 +724,21 @@ class AMICA:
             **placement,
             **kwargs,
         )
-        backend.fit(
-            X,
-            max_iter=max_iter,
-            verbose=self.verbose,
-            mir_step=mir_step,
-            init_state=init_state,
-            checkpoint_dir=checkpoint_dir,
-            writestep=writestep,
-        )
+        try:
+            backend.fit(
+                X,
+                max_iter=max_iter,
+                verbose=self.verbose,
+                mir_step=mir_step,
+                init_state=init_state,
+                checkpoint_dir=checkpoint_dir,
+                writestep=writestep,
+            )
+        except Exception:
+            self._failed_stop_reason = backend.stop_reason
+            raise
 
+        self._failed_stop_reason = None
         self.model_ = backend
         self._mirror_backend()
         if not self.converged_:

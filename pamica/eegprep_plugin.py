@@ -15,6 +15,8 @@ import torch
 
 from .amica import AMICA
 from .version import __version__
+from .errors import DegenerateFitError
+from .restarts import ERROR_STOP_REASON
 
 
 def pop_runamica(
@@ -100,7 +102,11 @@ def pop_runamica(
     DegenerateFitError
         If the fit ended degenerate (issue #50). A subclass of
         ``RuntimeError``, exported by :mod:`pamica`, whose ``stop_reason``
-        says why.
+        says why. A fit that cannot go on because its mixing matrix became
+        singular has ``"restart_error"``.
+    RejectionExhaustedError
+        If outlier rejection left no samples. A subclass of ``ValueError`` from
+        :mod:`pamica.restarts`.
     """
     data = np.asarray(EEG["data"])
     if data.ndim not in (2, 3):
@@ -120,15 +126,26 @@ def pop_runamica(
         verbose=verbose,
         backend=backend,
     )
-    model.fit(
-        X,
-        max_iter=max_iter,
-        do_newton=do_newton,
-        do_reject=do_reject,
-        pcakeep=pcakeep,
-        seed=seed,
-        **kwargs,
-    )
+    try:
+        model.fit(
+            X,
+            max_iter=max_iter,
+            do_newton=do_newton,
+            do_reject=do_reject,
+            pcakeep=pcakeep,
+            seed=seed,
+            **kwargs,
+        )
+    except torch.linalg.LinAlgError as exc:
+        # The PyTorch backend marks the fit when a singular mixing matrix ends
+        # it; without that mark the error is about something else.
+        if model._failed_stop_reason != ERROR_STOP_REASON:
+            raise
+        raise DegenerateFitError(
+            f"The fit ended degenerate (stop_reason={ERROR_STOP_REASON!r}): {exc} "
+            f"Lower lrate, disable Newton, or check data conditioning, then refit.",
+            stop_reason=ERROR_STOP_REASON,
+        ) from exc
 
     sphere = model.get_sphere()  # refuses a degenerate fit
     record = _amica_record(model)
