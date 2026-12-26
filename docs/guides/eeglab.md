@@ -153,7 +153,7 @@ so read arrays with `np.atleast_1d`, for example `np.atleast_1d(record["ll_histo
 In `settings`, `block_size` is the size that ran, also when `do_opt_block` chose it.
 `init_state` is only a flag that says whether the fit started from given parameters.
 A setting that another one overrides keeps the value it was given:
-`keep_best` is inactive under `do_reject` and `share_comps`, `pcakeep` without `do_sphere`, and `seed` with `init_state` or `fix_init`.
+`keep_best` is inactive under `do_reject` and `share_comps`, `pcakeep` and `pcadb` without `do_sphere`, `pcadb` when `pcakeep` is set, and `seed` with `init_state` or `fix_init`.
 Checkpoint options are not recorded, because they do not change the fit.
 
 ## Variance ordering in Python

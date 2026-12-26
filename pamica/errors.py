@@ -26,7 +26,8 @@ class DegenerateFitError(RuntimeError):
         Why the fit stopped, such as ``"nan_ll"`` or ``"nan_params"``; the
         model's own ``stop_reason``, which :class:`~pamica.AMICA_NumPy` words
         as a sentence. :class:`~pamica.AMICANative` gives ``"nan_params"`` for
-        non-finite weights, since the binary reports no reason. It is not a degenerate reason when only the check of the
+        non-finite weights, since the binary reports no reason.
+        ``stop_reason`` is not a degenerate reason when only the check of the
         parameters or of the sphere found the non-finite value.
     """
 

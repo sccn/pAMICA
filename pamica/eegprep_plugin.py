@@ -305,8 +305,8 @@ def _settings(model: AMICA, max_iter: int, fit_options: dict) -> dict:
 
     A setting that another one overrides keeps the value it was given:
     ``keep_best`` is inactive under ``do_reject`` and ``share_comps``,
-    ``pcakeep`` without ``do_sphere``, and ``seed`` with ``init_state`` or
-    ``fix_init``.
+    ``pcakeep`` and ``pcadb`` without ``do_sphere``, ``pcadb`` when ``pcakeep``
+    is set, and ``seed`` with ``init_state`` or ``fix_init``.
     """
     fitted: Any = model.model_
     arguments = inspect.signature(type(fitted)).parameters
@@ -336,14 +336,15 @@ _AS_PASSED = {
 
 def _savable(value: Any) -> Any:
     """``value`` as a ``.set`` file can hold it: an empty array for ``None``,
-    which ``scipy.io.savemat`` refuses, an array for a sequence, and text for
-    any other object, such as a ``numpy.random`` bit generator as ``seed``."""
+    which ``scipy.io.savemat`` refuses, an array for a sequence, and the type's
+    name for any other object, such as a ``numpy.random`` bit generator as
+    ``seed``, whose own text holds a memory address."""
     if value is None:
         return np.array([])
     if isinstance(value, (bool, int, float, str, np.generic, np.ndarray)):
         return value
     array = np.array(value)
-    return str(value) if array.dtype == object else array
+    return type(value).__name__ if array.dtype == object else array
 
 
 def _to_numpy(parameter) -> np.ndarray:

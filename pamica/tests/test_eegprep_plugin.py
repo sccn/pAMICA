@@ -456,6 +456,13 @@ def test_a_sequence_as_seed_is_recorded(continuous, backend, tmp_path):
             np.testing.assert_array_equal(seed, [1, 2])
 
 
+def test_a_bit_generator_as_seed_is_recorded_by_name(continuous):
+    """Its text holds a memory address, which would differ on every run."""
+    options: dict[str, Any] = {**_options("torch"), "seed": np.random.MT19937(3)}
+    record = pop_runamica(continuous, **options)["etc"]["amica"]
+    assert record["seed"] == record["settings"]["seed"] == "MT19937"
+
+
 @pytest.mark.parametrize("backend", ["torch", "mlx"])
 def test_record_of_a_fit_that_stops_early(continuous, backend, fitted_models):
     options: dict[str, Any] = {**_options(backend), "max_iter": 20}
